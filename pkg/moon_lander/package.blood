@@ -1,0 +1,5 @@
+Package {
+    name: "moon_lander"
+    version: "0.1.0"
+    caps: []
+}

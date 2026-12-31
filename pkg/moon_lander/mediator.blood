@@ -1,0 +1,34 @@
+namespace moon_lander
+
+/// A policy stopped the request before the handler ran.
+@derive(Eq, Show)
+pub struct Rejected { pub reason: str }
+
+/// Check a borrowed request on entry and optionally edit a successful reply.
+@derive(Copy)
+pub struct Middleware<C, Q, R> {
+    pub before: Option<fn(C, Q) -> Option<Rejected>> = .None
+    pub after: Option<fn(C, Q, mut R) -> ()> = .None
+}
+
+/// Run the first layer outermost. The inline handler retains the caller's
+/// services and failures. Only successful replies unwind through after hooks.
+pub fn send<C: ?Discard, Q: ?Discard, R: std.Storable>(
+    context: C,
+    request: Q,
+    layers: [Middleware<C, Q, R>],
+    handle: (C, Q) -> R from { handle } fails E,
+) -> R fails { Rejected, E } {
+    for step in layers {
+        if step.before is .Some(check) {
+            if check(context, request) is .Some(rejection) { fail rejection.clone() }
+        }
+    }
+    let reply = handle(context, request)?
+    let i = layers.len()
+    while i > 0 {
+        i = i - 1
+        if layers[i].after is .Some(transform) { transform(context, request, mut reply) }
+    }
+    reply
+}

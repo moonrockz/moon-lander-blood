@@ -1,0 +1,108 @@
+namespace moon_lander
+
+test "@case.j2.reply Middleware transforms a contextual reply once" {
+    let calls = 0u64
+    let excited: Middleware<str, str, str> = .{
+        after: .Some({ _, _, reply => reply.push("!") })
+    }
+    let answer = send("Hello", "Ada", [excited]) { prefix, name =>
+        calls = calls + 1
+        "$prefix $name"
+    }?
+    assert answer == "Hello Ada!"
+    assert calls == 1
+}
+
+test "@case.j2.reject Rejection bypasses the handler" {
+    let calls = 0u64
+    let closed: Middleware<str, str, str> = .{
+        before: .Some({ _, _ => .Some(Rejected { reason: "closed" }) })
+    }
+    let result = try send("Hello", "Ada", [closed]) { prefix, name =>
+        calls = calls + 1
+        "$prefix $name"
+    }
+    assert result == .Err(Rejected { reason: "closed" })
+    assert calls == 0
+}
+
+priv struct Trace {
+    priv color: str
+    priv events: std.sync.Mutex<str>
+}
+
+priv fn Trace.record(ctx: Trace, label: str) {
+    ctx.events.with { events =>
+        if !events.is_empty() { events.push(",") }
+        events.push("${ctx.color}:$label")
+    }
+}
+
+priv fn finish(move trace: Trace) {
+    let _ = trace.events.into_inner()
+}
+
+test "@case.j2.nested Two middleware layers surround one reply" {
+    let trace = Trace { color: "blue", events: std.sync.Mutex.new("") }
+    defer finish(move trace)
+    let outer: Middleware<Trace, (), str> = .{
+        before: .Some({ ctx, _ => ctx.record("outer"); .None })
+        after: .Some({ ctx, _, reply => ctx.record("outer-end"); reply.push("O") })
+    }
+    let inner: Middleware<Trace, (), str> = .{
+        before: .Some({ ctx, _ => ctx.record("inner"); .None })
+        after: .Some({ ctx, _, reply => ctx.record("inner-end"); reply.push("I") })
+    }
+    let result = send(trace, (), [outer, inner]) { ctx, _ =>
+        ctx.record("handler")
+        "ok"
+    }?
+    assert trace.events.with { events => events.clone() } == "blue:outer,blue:inner,blue:handler,blue:inner-end,blue:outer-end"
+    assert result == "okIO"
+}
+
+@derive(Copy)
+priv struct Unavailable { priv code: u64 }
+
+test "a handler failure keeps its payload and skips success hooks" {
+    let trace = Trace { color: "red", events: std.sync.Mutex.new("") }
+    defer finish(move trace)
+    let step: Middleware<Trace, u64, str> = .{
+        after: .Some({ ctx, _, _ => ctx.record("after") })
+    }
+    let code = send(trace, 503u64, [step]) { ctx, status =>
+        ctx.record("handler")
+        fail Unavailable { code: status }
+    } catch {
+        Rejected { .. } => "rejected",
+        Unavailable { code } => "$code",
+    }
+    assert code == "503"
+    assert trace.events.with { events => events.clone() } == "red:handler"
+}
+
+test "the first rejection stops remaining checks and all reply hooks" {
+    let trace = Trace { color: "red", events: std.sync.Mutex.new("") }
+    defer finish(move trace)
+    let outer: Middleware<Trace, (), str> = .{
+        before: .Some({ ctx, _ => ctx.record("outer"); .None })
+        after: .Some({ ctx, _, _ => ctx.record("after") })
+    }
+    let deny: Middleware<Trace, (), str> = .{
+        before: .Some({ ctx, _ =>
+            ctx.record("deny")
+            .Some(Rejected { reason: "blocked" })
+        })
+    }
+    let result = try send(trace, (), [outer, deny, outer]) { ctx, _ =>
+        ctx.record("handler")
+        "ok"
+    }
+    assert result == .Err(Rejected { reason: "blocked" })
+    assert trace.events.with { events => events.clone() } == "red:outer,red:deny"
+}
+
+test "an empty pipeline passes a typed request straight through" {
+    let steps: Vec<Middleware<u64, u64, u64>> = []
+    assert send(40u64, 2u64, steps) { base, delta => base + delta }? == 42
+}
