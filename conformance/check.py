@@ -10,6 +10,14 @@ ROOT = Path(__file__).resolve().parents[1]
 MESSAGING = {"@case.j2.reply", "@case.j2.reject", "@case.j2.nested"}
 
 
+def blood_tool():
+    manifest = (ROOT / "workspace.blood").read_text(encoding="utf-8")
+    versions = re.findall(r'^\s*toolchain:\s*"(\d+\.\d+\.\d+)"\s*$', manifest, re.MULTILINE)
+    if len(versions) != 1:
+        sys.exit("Expected one pinned Blood toolchain in workspace.blood")
+    return f"github:anomalyco/blood@{versions[0]}"
+
+
 def expected_tests(suite):
     pin = subprocess.check_output(
         [sys.executable, "conformance/check.py", "--lock"], cwd=suite
@@ -42,7 +50,7 @@ def main():
         sys.exit("Usage: python3 conformance/check.py PATH_TO_SUITE")
     expected, total = expected_tests(Path(sys.argv[1]))
     report = json.loads(subprocess.check_output(
-        ["mise", "x", "github:anomalyco/blood@0.0.28", "--", "blood", "--json",
+        ["mise", "x", blood_tool(), "--", "blood", "--json",
          "test", "--engine", "native", "-k", "@case."],
         cwd=ROOT, env={**os.environ, "BLOOD_NO_VERDICT_CACHE": "1"},
     ))

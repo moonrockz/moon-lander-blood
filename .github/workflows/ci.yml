@@ -1,0 +1,76 @@
+name: Blood CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      BLOOD_NO_VERDICT_CACHE: "1"
+      BLOOD_TOOLCHAIN_AUTO: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read pinned revisions
+        id: pins
+        run: |
+          read -r suite < conformance/suite.lock
+          [[ "$suite" =~ ^[0-9a-f]{40}$ ]]
+          echo "suite=$suite" >> "$GITHUB_OUTPUT"
+          python3 -c 'from conformance.check import blood_tool; print("tool=" + blood_tool())' >> "$GITHUB_OUTPUT"
+
+      - name: Check out the shared contract
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: moonrockz/moon-lander-suite
+          ref: ${{ steps.pins.outputs.suite }}
+          path: .suite
+          persist-credentials: false
+
+      - name: Install Blood
+        uses: jdx/mise-action@186c1e6956aee58542de6e7351b962c1cfdb5f59 # v5.9.0
+        with:
+          version: 2026.12.4
+          install_args: ${{ steps.pins.outputs.tool }}
+
+      - name: Activate Blood
+        env:
+          TOOL: ${{ steps.pins.outputs.tool }}
+        run: mise bin-paths "$TOOL" >> "$GITHUB_PATH"
+
+      - name: Check and lint
+        run: |
+          blood --version
+          blood check
+          blood lint
+
+      - name: Run native tests
+        run: blood test --engine native
+
+      - name: Run release tests
+        run: blood test --release
+
+      - name: Check shared cases
+        run: python3 conformance/check.py .suite
+
+      - name: Build and run the release CLI
+        run: |
+          blood build impact.main --release -o "$RUNNER_TEMP/impact"
+          "$RUNNER_TEMP/impact" compare examples/impact/harbor Bot 'Human agent' --json |
+            jq -e '.left.label == "Bot" and .right.label == "Human agent" and
+                   .right.dependents == ["First reply time", "First human reply time"]'
+        shell: bash

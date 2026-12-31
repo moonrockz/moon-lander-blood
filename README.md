@@ -66,6 +66,26 @@ could supply its own workspace loader and graph traversal in the handler.
 - Exit 1 covers workspace, lookup and output failures. Try
   `compare missing Bot 'Human agent'` to reach the file handler.
 
+## Continuous integration
+
+[Blood CI](.github/workflows/ci.yml) runs on pull requests and pushes to
+`main`. You can also start it from the Actions tab. The Ubuntu job uses
+the compiler pinned in [workspace.blood](workspace.blood) and the suite
+revision in [suite.lock](conformance/suite.lock).
+
+To reproduce the checks locally, use the `blood_local` function above and
+a [suite checkout at the pinned revision](docs/coverage.md).
+
+```sh
+blood_local check
+blood_local lint
+blood_local test --engine native
+blood_local test --release
+python3 conformance/check.py ../moon-lander-suite
+blood_local build impact.main --release -o /tmp/impact
+/tmp/impact compare examples/impact/harbor Bot 'Human agent' --json
+```
+
 ## Use the package elsewhere
 
 Within a Blood workspace, list both packages as members and use a path
