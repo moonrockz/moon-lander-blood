@@ -11,11 +11,11 @@ such as [dispatch](examples/impact/main.blood). No registry is involved.
 
 ## Run the example
 
-The workspace pins Blood 0.0.27. Run these commands from the repository root
+The workspace pins Blood 0.0.28. Run these commands from the repository root
 with mise available. The shell function lasts for the current session.
 
 ```sh
-blood_local() { mise x github:anomalyco/blood@0.0.27 -- blood "$@"; }
+blood_local() { mise x github:anomalyco/blood@0.0.28 -- blood "$@"; }
 blood_local check
 blood_local test
 blood_local lint
@@ -61,7 +61,7 @@ cat > package.blood <<'BLOOD'
 Package {
     name: "shipping"
     version: "0.1.0"
-    toolchain: "0.0.27"
+    toolchain: "0.0.28"
     caps: []
 }
 BLOOD

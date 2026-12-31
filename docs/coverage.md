@@ -1,11 +1,11 @@
-# Blood 0.1.0 coverage
+# Moon-Lander 0.1.0 coverage on Blood 0.0.28
 
 ## Demonstrated behavior
 
 The [mediator tests](../pkg/moon_lander/mediator_tests.blood) implement three
 examples from [the suite's messaging feature](https://github.com/moonrockz/moon-lander-suite/blob/d55936432beeacdf5d67e75aaa917d6f35f085a6/conformance/kit/messaging.feature).
 The identifiers and scenario names match that revision. Run the native Blood
-tests with `mise x github:anomalyco/blood@0.0.27 -- blood test -k '@case.j2.'`.
+tests with `mise x github:anomalyco/blood@0.0.28 -- blood test -k '@case.j2.'`.
 They need no sibling checkouts.
 
 | Stable case ID | Scenario | Observation |
