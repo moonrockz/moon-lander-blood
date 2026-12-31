@@ -53,21 +53,21 @@ priv fn exercise(host: Host<str>, behavior: Behavior) -> Outcome<Session> {
         { => .Ok(Session {}) },
         { run, event =>
             run.services.trace.push(event_name(event))
-            if event == .Started && behavior == .ReadyStop { run.request_stop(6) }
+            if event == .Started && behavior == .ReadyStop { run.request_stop(.Some(6)) }
         },
         { run, id, phase =>
             run.services.trace.push("$id.${phase_name(phase)}")
             if phase == .Start && id == "A" {
                 if behavior == .Request {
-                    run.request_stop(7)
-                    run.request_stop(9)
+                    run.request_stop(.Some(7))
+                    run.request_stop(.Some(9))
                 }
                 if behavior == .FailA { return .Err(.Application("start")) }
             }
             if phase == .Starting && behavior == .FailStarting { return .Err(.Application("early")) }
             if phase == .Started && behavior == .FailStarted { return .Err(.Application("late")) }
             if phase == .Stop && behavior == .FailCommand {
-                run.request_stop(5)
+                run.request_stop(.Some(5))
                 run.services.causes.push(run.reason())
                 return .Err(.Application("close $id"))
             }
@@ -193,7 +193,7 @@ test "a failed stop request preserves the cause but does not earn cleanup" {
         { run, event => run.services.trace.push(event_name(event)) },
         { run, _, phase =>
             run.services.trace.push(phase_name(phase))
-            run.request_stop(7)
+            run.request_stop(.Some(7))
             .Err(.Application("open"))
         },
         { run => run.services.trace.push("command"); .Ok(()) },
@@ -255,4 +255,20 @@ test "service names reject unsafe components and preserve boundary spellings" {
     host.add(longest, "max", [.Start])?
     host.add("Store.db-1_v", "safe", [.Start])?
     assert trace(exercise(host, .Normal)) == "one.Start,max.Start,safe.Start,Started,command,Stopping,Stopped"
+}
+
+test "a request without a code keeps the application code and beats later requests" {
+    let host = Host.new<()>()
+    let out = host.run<(), ()>(
+        { => .Ok(()) },
+        { _, _ => () },
+        { _, _, _ => .Ok(()) },
+        { run =>
+            run.set_exit_code(42)
+            run.request_stop(.None)
+            run.request_stop(.Some(7))
+            .Ok(())
+        },
+    )
+    assert out.reason == .Requested && out.code == 42
 }

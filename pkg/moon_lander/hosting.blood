@@ -85,10 +85,11 @@ pub fn Run.reason<S>(run: Run<S>) -> Option<StopReason> { run.cause }
 /// Select a process code without ending the command.
 pub fn Run.set_exit_code<S>(mut run: Run<S>, code: u8) { run.code = code }
 
-pub fn Run.request_stop<S>(mut run: Run<S>, code: u8) {
+/// Only the first request can select a code. None preserves the application code.
+pub fn Run.request_stop<S>(mut run: Run<S>, code: Option<u8>) {
     if run.requested { return }
     run.requested = true
-    run.code = code
+    if code is .Some(value) { run.code = value }
     if run.cause is .None { run.cause = .Some(.Requested) }
 }
 
