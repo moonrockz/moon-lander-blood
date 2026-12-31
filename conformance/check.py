@@ -38,7 +38,8 @@ def expected_tests(suite):
                         tag = word
             elif line.startswith("Scenario:"):
                 if tag in supported:
-                    tests.add(f"{tag} {line.removeprefix('Scenario:').strip()}")
+                    capability = "mediator" if tag in MESSAGING else "hosting"
+                    tests.add(f"moon_lander.{capability}.{tag} {line.removeprefix('Scenario:').strip()}")
                 tag = None
     if len(tests) != len(supported) or supported == MESSAGING:
         sys.exit("Missing supported scenarios in the suite kit")
@@ -54,7 +55,7 @@ def main():
          "test", "--engine", "native", "-k", "@case."],
         cwd=ROOT, env={**os.environ, "BLOOD_NO_VERDICT_CACHE": "1"},
     ))
-    names = [case["name"].removeprefix("moon_lander.") for case in report["choices"]]
+    names = [case["name"] for case in report["choices"]]
     if sorted(names) != sorted(expected):
         sys.exit(f"Case mismatch. Missing {expected - set(names)}, "
                  f"unexpected {set(names) - expected}, duplicates {len(names) - len(set(names))}")

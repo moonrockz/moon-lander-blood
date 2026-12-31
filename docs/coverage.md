@@ -1,4 +1,4 @@
-# Moon-Lander 0.1.0 coverage on Blood 0.0.28
+# Moon-Lander 0.2.0 coverage on Blood 0.0.28
 
 ## Verify the binding
 
@@ -24,8 +24,8 @@ Gherkin steps or establish parity with another language.
 
 | Test file | Suite cases |
 | --- | --- |
-| [Hosting](../pkg/moon_lander/hosting_tests.blood) | All eight `@case.host.*` examples in `hosting.feature` |
-| [Mediator](../pkg/moon_lander/mediator_tests.blood) | `@case.j2.reply`, `@case.j2.reject` and `@case.j2.nested` in `messaging.feature` |
+| [Hosting](../pkg/moon_lander/hosting/hosting_tests.blood) | All eight `@case.host.*` examples in `hosting.feature` |
+| [Mediator](../pkg/moon_lander/mediator/mediator_tests.blood) | `@case.j2.reply`, `@case.j2.reject` and `@case.j2.nested` in `messaging.feature` |
 
 The [impact tests](../examples/impact/main_tests.blood) use an in-memory
 filesystem and captured streams to exercise the hosted CLI, including help,

@@ -1,0 +1,22 @@
+namespace quickstart
+
+test "empty parcels never reach the handler" {
+    let policy: moon_lander.mediator.Middleware<u32, u32, u32> = .{
+        before: .Some({ _, items =>
+            if items == 0 {
+                return .Some(moon_lander.mediator.Rejected {
+                    reason: "empty parcel"
+                })
+            }
+            .None
+        })
+    }
+    let calls = 0u32
+    let result = try moon_lander.mediator.send(4u32, 0u32, [policy]) {
+        price, items =>
+        calls = calls + 1
+        price * items
+    }
+    assert result is .Err
+    assert calls == 0
+}

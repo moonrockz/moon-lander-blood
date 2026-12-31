@@ -1,4 +1,4 @@
-namespace moon_lander
+namespace moon_lander.mediator
 
 test "@case.j2.reply Middleware transforms a contextual reply once" {
     let calls = 0u64
