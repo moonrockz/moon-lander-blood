@@ -83,7 +83,8 @@ jobs:
       - name: Verify the Blood Web documentation
         working-directory: site
         run: |
-          blood --frozen pkg fetch
+          blood pkg fetch
+          git diff --exit-code HEAD -- package.lock
           blood --frozen check
           blood --frozen lint
           blood --frozen run lander_docs.main

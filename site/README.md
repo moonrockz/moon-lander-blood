@@ -13,12 +13,16 @@ From the repository root with Git, mise and Python 3.10+ available, run
 ```sh
 cd site
 blood_local() { mise x github:anomalyco/blood@0.0.28 -- blood "$@"; }
-blood_local --frozen pkg fetch
+blood_local pkg fetch
 blood_local --frozen check
 blood_local --frozen lint
 blood_local --frozen run lander_docs.main
 python3 check.py
 ```
+
+Run `pkg fetch` first to populate the local cache from the committed lock
+file. Frozen commands require those packages to be present. CI checks that
+fetching leaves the lock file unchanged.
 
 The build replaces `dist/moon-lander-blood/`. Serve its parent directory
 to keep the project path intact, for example with
