@@ -1,0 +1,166 @@
+namespace lander_docs
+
+priv fn base() -> str { "/moon-lander-blood" }
+priv fn repo() -> str { "https://github.com/moonrockz/moon-lander-blood" }
+
+@derive(Copy, Eq)
+priv enum Page { Overview, Quickstart, Hosting, Mediator, Coverage }
+
+priv fn pages() -> Vec<Page> { [Page.Overview, .Quickstart, .Hosting, .Mediator, .Coverage] }
+
+priv fn Page.route(page: Page) -> str {
+    match page {
+        .Overview => "/", .Quickstart => "/quickstart/",
+        .Hosting => "/hosting/", .Mediator => "/mediator/", .Coverage => "/coverage/",
+    }
+}
+
+priv fn page_name(page: Page) -> str {
+    match page {
+        .Overview => "Overview", .Quickstart => "Quickstart",
+        .Hosting => "Hosting", .Mediator => "Mediator", .Coverage => "Coverage",
+    }
+}
+
+priv fn description(page: Page) -> str {
+    match page {
+        .Overview => "Build Blood applications with a predictable service lifecycle, typed requests and explicit effects.",
+        .Quickstart => "Run a hosted CLI, then add Moon-Lander to your own Blood package.",
+        .Hosting => "Prepare state once per run, start services in order and shut them down in reverse.",
+        .Mediator => "Check a typed request before it reaches the handler and transform the reply on success.",
+        .Coverage => "See which portable Moon-Lander scenarios the Blood binding passes and which capabilities are still missing.",
+    }
+}
+
+priv fn icon(mut v: web.View<()>, path: str) {
+    v.el("svg", class: "icon", decorative: true) { v =>
+        v.attr("viewBox", "0 0 24 24")
+        v.el("path") { v => v.attr("d", path) }
+    }
+}
+
+priv fn arrow(mut v: web.View<()>) { icon(mut v, "M4 12h16m-7-7 7 7-7 7") }
+
+priv fn header(mut v: web.View<()>, current: Page) {
+    v.link("#main", class: "skip") { v => v.text("Skip to content") }
+    v.header { v =>
+        v.div(class: "wrap bar") { v =>
+            v.link("${base()}/", class: "brand") { v =>
+                v.text("Moon-Lander")
+                v.cls_text("span", "edition", "Blood")
+            }
+            v.nav(label: "Documentation") { v =>
+                for page in pages() {
+                    v.link("${base()}${page.route()}") { v =>
+                        if page == current { v.attr("aria-current", "page") }
+                        v.text(page_name(page))
+                    }
+                }
+            }
+            v.link(repo(), class: "github", label: "Moon-Lander for Blood on GitHub") { v =>
+                v.text("GitHub")
+                icon(mut v, "M6 18 18 6M6 6h12v12")
+            }
+        }
+    }
+}
+
+priv fn card(mut v: web.View<()>, page: Page, path: str) {
+    v.link("${base()}${page.route()}", class: "card") { v =>
+        icon(mut v, path)
+        v.el("h3") { v => v.text(page_name(page)) }
+        arrow(mut v)
+        v.p { v => v.text(description(page)) }
+        v.code { v => v.text("moon_lander.${std.text.ascii_lower_str(page_name(page))}") }
+    }
+}
+
+priv fn overview(mut v: web.View<()>) {
+    v.section(class: "sky") { v =>
+        v.div(class: "wrap hero") { v =>
+            v.div(class: "intro") { v =>
+                v.cls_text("p", "eyebrow", "Moonrockz  /  v0.2.0")
+                v.h1 { v =>
+                    v.text("Moon-Lander ")
+                    v.cls_text("span", "accent", "for Blood")
+                }
+                v.cls_text("p", "lead", description(.Overview))
+                v.div(class: "actions") { v =>
+                    v.link("${base()}/quickstart/", class: "button primary") { v =>
+                        v.text("Get started")
+                        arrow(mut v)
+                    }
+                    v.link("#capabilities", class: "button") { v =>
+                        icon(mut v, "M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14")
+                        v.text("Explore API")
+                    }
+                }
+            }
+            v.div(class: "orbit") { v =>
+                v.el("img") { v =>
+                    v.attr("src", "${base()}/mascot.webp")
+                    v.attr("alt", "A pink rabbit waves from a gold lunar lander with a ruby drop on its hull.")
+                }
+            }
+        }
+    }
+    v.section(id: "capabilities", class: "wrap directory") { v =>
+        v.div(class: "section-title") { v =>
+            v.h2 { v => v.text("Capabilities") }
+            v.link("${base()}/coverage/") { v => v.text("Suite coverage"); arrow(mut v) }
+        }
+        v.div(class: "cards") { v =>
+            card(mut v, .Hosting, "M12 2 1 7l11 5 11-5-11-5ZM2 12l10 5 10-5M2 17l10 5 10-5")
+            card(mut v, .Mediator, "M3 6h3c5 0 7 12 12 12h3m-3-3 3 3-3 3M3 18h3q2 0 4-3m4-6q2-3 4-3h3m-3-3 3 3-3 3")
+        }
+    }
+}
+
+priv fn build() -> () needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let site = web.build.Site.for_subpath("dist/moon-lander-blood", base())
+    site.origin = "https://moonrockz.github.io"
+    site.clean = true
+    site.public_dir = "public"
+    let host = std.sys.Fs.read_text("../examples/quickstart/hosting.blood")?
+    let dispatch = std.sys.Fs.read_text("../examples/quickstart/mediator.blood")?
+    for page in pages() {
+        let title = if page == .Overview { "Moon-Lander for Blood" } else { "${page_name(page)} · Moon-Lander for Blood" }
+        let summary = description(page)
+        let canonical = site.canonical(page.route())
+        let mark = site.url("/lander.svg")
+        let head = web.Head {
+            title, description: summary, canonical,
+            icons: web.Icons { svg: mark },
+            color_scheme: "dark", theme_color: "#090e20",
+            styles: [site.url("/style.css")],
+            preload_fonts: [site.url("/space-grotesk.woff2")],
+        }
+        site.add_page(page.route(), head) { v =>
+            header(mut v, page)
+            v.main(id: "main") { v =>
+                if page == .Overview { overview(mut v) }
+                else { guide(mut v, page, host, dispatch) }
+            }
+            v.footer { v =>
+                v.div(class: "wrap") { v =>
+                    v.link("https://moonrockz.github.io/") { v => v.text("Moonrockz") }
+                    v.link("https://github.com/anomalyco/blood-web") { v => v.text("Built with Blood Web") }
+                }
+            }
+        }
+    }
+    let report = site.build()?
+    std.sys.Stdio.write_out(report.format_table())?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try { build()? } catch {
+            _ => {
+                std.sys.Stdio.eprintln("Site build failed. Check example paths, UTF-8 and output permissions.")
+                return 1
+            }
+        }
+        0
+    }
+}

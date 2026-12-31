@@ -5,6 +5,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      publish_docs:
+        description: Publish the verified docs from main to GitHub Pages
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -74,3 +79,34 @@ jobs:
             jq -e '.left.label == "Bot" and .right.label == "Human agent" and
                    .right.dependents == ["First reply time", "First human reply time"]'
         shell: bash
+
+      - name: Verify the Blood Web documentation
+        working-directory: site
+        run: |
+          blood pkg fetch
+          git diff --exit-code HEAD -- package.lock
+          blood --frozen check
+          blood --frozen lint
+          blood --frozen run lander_docs.main
+          python3 check.py
+
+      - name: Package the documentation
+        if: github.ref == 'refs/heads/main' && inputs.publish_docs
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: site/dist/moon-lander-blood
+
+  publish:
+    if: github.ref == 'refs/heads/main' && inputs.publish_docs
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

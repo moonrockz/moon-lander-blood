@@ -1,4 +1,4 @@
-namespace moon_lander
+namespace moon_lander.mediator
 
 /// A policy stopped the request before the handler ran.
 @derive(Eq, Show)

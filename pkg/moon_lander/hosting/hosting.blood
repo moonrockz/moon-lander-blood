@@ -1,4 +1,4 @@
-namespace moon_lander
+namespace moon_lander.hosting
 
 @derive(Copy, Eq, Show)
 pub enum Phase { Starting, Start, Started, Stopping, Stop, Stopped }

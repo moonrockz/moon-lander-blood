@@ -40,16 +40,16 @@ priv fn invalid_operand(value: str) -> bool {
     value.trim().is_empty() || value.starts_with("--")
 }
 
-priv fn validate(root: str, request: Compare) -> Option<moon_lander.Rejected> {
+priv fn validate(root: str, request: Compare) -> Option<moon_lander.mediator.Rejected> {
     if invalid_operand(root) || invalid_operand(request.left) || invalid_operand(request.right) {
-        return .Some(moon_lander.Rejected { reason: "Expected a workspace and two labels before any flags." })
+        return .Some(moon_lander.mediator.Rejected { reason: "Expected a workspace and two labels before any flags." })
     }
     .None
 }
 
-priv fn dispatch(root: str, request: Compare) -> Report needs { std.sys.Fs } fails { moon_lander.Rejected, Problem } {
-    let policy: moon_lander.Middleware<str, Compare, Report> = .{ before: .Some(validate) }
-    moon_lander.send(root, request, [policy]) { workspace, query =>
+priv fn dispatch(root: str, request: Compare) -> Report needs { std.sys.Fs } fails { moon_lander.mediator.Rejected, Problem } {
+    let policy: moon_lander.mediator.Middleware<str, Compare, Report> = .{ before: .Some(validate) }
+    moon_lander.mediator.send(root, request, [policy]) { workspace, query =>
         compare_terms(workspace, query)?
     }?
 }
@@ -72,9 +72,9 @@ priv struct Session {
     priv output: str = ""
 }
 
-priv fn execute(mut session: Session) -> Result<(), moon_lander.HostError> needs { std.sys.Fs } {
+priv fn execute(mut session: Session) -> Result<(), moon_lander.hosting.HostError> needs { std.sys.Fs } {
     let report = dispatch(session.workspace, session.request) catch {
-        moon_lander.Rejected { reason } => return .Err(.Usage(reason)),
+        moon_lander.mediator.Rejected { reason } => return .Err(.Usage(reason)),
         Problem { message } => return .Err(.Application(message)),
     }
     session.output = if session.json {
@@ -98,7 +98,7 @@ priv fn cli() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     }
 
     // The output service flushes a complete report during shutdown.
-    let host = moon_lander.Host.new<()>()
+    let host = moon_lander.hosting.Host.new<()>()
     host.add("output", (), [.Stop]) catch {
         error => { std.sys.Stdio.eprintln("$error"); return 1 },
     }

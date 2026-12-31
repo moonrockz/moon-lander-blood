@@ -1,6 +1,6 @@
 # Moon-Lander for Blood
 
-`moon_lander` 0.1.0 provides a typed application host and request dispatch.
+`moon_lander` 0.2.0 provides a typed application host and request dispatch.
 The [Moon-Lander Suite](https://github.com/moonrockz/moon-lander-suite)
 owns the hosting model in `kb/hosting.md`, the portable requirements in
 `kb/contracts.md` and the scenarios in `conformance/kit/hosting.feature`.
@@ -9,13 +9,39 @@ Use the revision in [suite.lock](conformance/suite.lock) for this binding.
 The [Blood library](pkg/moon_lander) has no host capabilities or package
 dependencies. Your application supplies the effects used by hooks and commands.
 
+The [documentation site](site/README.md) uses Blood Web and includes a
+quickstart, API guides and a summary of suite coverage. The examples on
+the Hosting and Mediator pages run as part of the workspace tests.
+
+## Find a capability
+
+Install one package at `pkg/moon_lander`. Each public capability has a
+namespace, a matching source directory and tests alongside its implementation.
+
+| Namespace | Start here | Example |
+| --- | --- | --- |
+| [`moon_lander.hosting`](pkg/moon_lander/hosting) | `Host.new`, `Host.add`, `Host.run` | [Prepare and share state](examples/quickstart/hosting.blood) |
+| [`moon_lander.mediator`](pkg/moon_lander/mediator) | `send`, `Middleware`, `Rejected` | [Reject before dispatch](examples/quickstart/mediator.blood) |
+
+Use `blood map 'moon_lander.*' --sig` from the workspace to browse the API.
+Narrow the pattern to `'moon_lander.hosting.*'` or `'moon_lander.mediator.*'`.
+Add a namespace when its first capability ships. Keep shared requirements
+and pending features in the suite.
+
+**Upgrading from 0.1.0** is a source change. Prefix `Host`, `Run`, `Outcome`,
+`Phase`, `Event`, `StopReason`, `Stage`, `Failure`, `RegistrationError` and
+`HostError` with `moon_lander.hosting.` in place of `moon_lander.`. Move
+`moon_lander.send`, `moon_lander.Middleware` and `moon_lander.Rejected` to
+`moon_lander.mediator.`. The dependency name, path and method calls stay
+the same. Upgrade the Git pin and lock file together with your call sites.
+
 ## Host a command in Blood
 
 The [compare application](examples/impact/main.blood) uses
-[Host](pkg/moon_lander/hosting.blood) to prepare a session, dispatch a typed
+[Host](pkg/moon_lander/hosting/hosting.blood) to prepare a session, dispatch a typed
 request and flush the finished report from an output service.
 
-1. Create `moon_lander.Host.new<T>()`. Choose a type for registered services,
+1. Create `moon_lander.hosting.Host.new<T>()`. Choose a type for registered services,
    such as an enum, or `()` for a single implementation. Register each with
    `host.add(name, value, phases)?`. Registration can fail with
    `RegistrationError.Invalid` or `RegistrationError.Duplicate`.
@@ -102,7 +128,7 @@ cd "$consumer"
 cat > package.blood <<'BLOOD'
 Package {
     name: "shipping"
-    version: "0.1.0"
+    version: "0.2.0"
     toolchain: "0.0.28"
     caps: []
 }
@@ -119,20 +145,20 @@ namespace shipping
 @derive(Copy)
 priv struct Parcel { priv items: u32 }
 
-priv fn quote(price: u32, parcel: Parcel) -> u64 fails { moon_lander.Rejected } {
-    let policy: moon_lander.Middleware<u32, Parcel, u64> = .{
+priv fn quote(price: u32, parcel: Parcel) -> u64 fails { moon_lander.mediator.Rejected } {
+    let policy: moon_lander.mediator.Middleware<u32, Parcel, u64> = .{
         before: .Some({ _, order =>
-            if order.items == 0 { return .Some(moon_lander.Rejected { reason: "empty" }) }
+            if order.items == 0 { return .Some(moon_lander.mediator.Rejected { reason: "empty" }) }
             .None
         })
         after: .Some({ _, _, total => total = total + 2 })
     }
-    moon_lander.send(price, parcel, [policy]) { rate, order => rate.to_u64() * order.items.to_u64() }?
+    moon_lander.mediator.send(price, parcel, [policy]) { rate, order => rate.to_u64() * order.items.to_u64() }?
 }
 
 test "three items plus shipping" {
     assert quote(4, Parcel { items: 3 })? == 14
-    assert (try quote(4, Parcel { items: 0 })) == .Err(moon_lander.Rejected { reason: "empty" })
+    assert (try quote(4, Parcel { items: 0 })) == .Err(moon_lander.mediator.Rejected { reason: "empty" })
 }
 ```
 

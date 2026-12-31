@@ -1,4 +1,4 @@
-namespace moon_lander
+namespace moon_lander.hosting
 
 priv struct Session {
     priv trace: Vec<str> = []
