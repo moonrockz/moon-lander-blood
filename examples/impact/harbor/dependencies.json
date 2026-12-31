@@ -1,0 +1,4 @@
+[
+  { "label": "Bot", "dependents": ["First reply time"] },
+  { "label": "Human agent", "dependents": ["First reply time", "First human reply time"] }
+]

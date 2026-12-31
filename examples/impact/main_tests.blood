@@ -1,0 +1,65 @@
+namespace impact
+
+test "a workspace supplies both direct lists in request order" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("desk")?
+        std.sys.write_text("desk/dependencies.json", r#"[
+            {"label":"Bot","dependents":["First reply"]},
+            {"label":"Human agent","dependents":["First reply","Human reply"]}
+        ]"#)?
+        let text = run(["compare", "desk", "Bot", "Human agent"])?
+        assert text == "Bot\n  -> First reply  [shared]\nHuman agent\n  -> First reply  [shared]\n  -> Human reply\n"
+        let json = run(["compare", "desk", "Human agent", "Bot", "--json"])?
+        let report = std.json.decode<Report>(json)?
+        assert report.left.label == "Human agent"
+        assert report.left.dependents == ["First reply", "Human reply"]
+        assert report.right.label == "Bot"
+        assert report.right.dependents == ["First reply"]
+    }
+}
+
+test "help succeeds without opening a workspace" {
+    provide { std.sys.MemFs } {
+        assert run([])? == HELP
+        assert run(["--help"])? == HELP
+        assert run(["-h"])? == HELP
+    }
+}
+
+priv fn invoke(args: [str], status: u8, diagnostic: str) needs { std.r#test.Asserts, std.sys.Fs } fails { std.Malformed } {
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+        for arg in args { std.sys.Env.Test.push_arg(arg) }
+        assert cli() == status
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert std.sys.Stdio.Capture.stderr_text()?.contains(diagnostic)
+    }
+}
+
+test "bad arguments are usage errors even with an absent workspace" {
+    provide { std.sys.MemFs } {
+        invoke(["show", "absent", "A", "B"], 2, "Usage:")?
+        invoke(["compare", "absent", "A"], 2, "Usage:")?
+        invoke(["compare", "absent", "A", "B", "--xml"], 2, "Usage:")?
+        invoke(["compare", "absent", "A", "B", "--json", "extra"], 2, "Usage:")?
+        invoke(["compare", "absent", "A", "--json"], 2, "Rejected: Expected")?
+        invoke(["compare", "absent", " ", "B"], 2, "Rejected: Expected")?
+        invoke(["compare", "", "A", "B"], 2, "Rejected: Expected")?
+    }
+}
+
+test "workspace errors are handler failures with no partial JSON" {
+    provide { std.sys.MemFs } {
+        let args = ["compare", "desk", "A", "B", "--json"]
+        invoke(args, 1, "Compare failed: Cannot read desk/dependencies.json")?
+        std.sys.Fs.make_dir_all("desk")?
+        std.sys.write_text("desk/dependencies.json", "[")?
+        invoke(args, 1, "Invalid dependencies")?
+        std.sys.write_text("desk/dependencies.json", r#"[{"label":"A","dependents":[]}]"#)?
+        invoke(args, 1, "Unknown label: B")?
+        std.sys.write_text("desk/dependencies.json", r#"[
+            {"label":"A","dependents":[]},
+            {"label":"A","dependents":[]}
+        ]"#)?
+        invoke(args, 1, "Ambiguous label: A")?
+    }
+}

@@ -1,0 +1,95 @@
+namespace impact
+
+priv const HELP: str = "Usage: impact compare WORKSPACE LEFT RIGHT [--json]\nCompares direct dependents in WORKSPACE/dependencies.json.\n"
+
+priv struct Compare { priv left: str, priv right: str }
+
+@derive(std.Json)
+priv struct Term { priv label: str, priv dependents: Vec<str> }
+
+@derive(std.Json)
+priv struct Report { priv left: Term, priv right: Term }
+
+priv struct Problem { priv message: str }
+
+priv fn resolve(terms: [Term], label: str) -> Term fails { Problem } {
+    let found: Option<u64> = .None
+    for i in 0..terms.len() {
+        if terms[i].label == label {
+            if found is .Some { fail Problem { message: "Ambiguous label: $label" } }
+            found = .Some(i)
+        }
+    }
+    let .Some(index) = found else { fail Problem { message: "Unknown label: $label" } }
+    terms[index].clone()
+}
+
+priv fn compare_terms(root: str, request: Compare) -> Report needs { std.sys.Fs } fails { Problem } {
+    let path = std.path.join(root, "dependencies.json")
+    let input = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => fail Problem { message: "Cannot read $path" },
+        std.Malformed { .. } => fail Problem { message: "Invalid UTF-8 in $path" },
+    }
+    let terms = std.json.decode<Vec<Term>>(input) catch {
+        std.json.Bad { .. } => fail Problem { message: "Invalid dependencies in $path" }
+    }
+    Report { left: resolve(terms, request.left)?, right: resolve(terms, request.right)? }
+}
+
+priv fn invalid_operand(value: str) -> bool {
+    value.trim().is_empty() || value.starts_with("--")
+}
+
+priv fn validate(root: str, request: Compare) -> Option<moon_lander.Rejected> {
+    if invalid_operand(root) || invalid_operand(request.left) || invalid_operand(request.right) {
+        return .Some(moon_lander.Rejected { reason: "Expected a workspace and two labels before any flags." })
+    }
+    .None
+}
+
+priv fn dispatch(root: str, request: Compare) -> Report needs { std.sys.Fs } fails { moon_lander.Rejected, Problem } {
+    let policy: moon_lander.Middleware<str, Compare, Report> = .{ before: .Some(validate) }
+    moon_lander.send(root, request, [policy]) { workspace, query =>
+        compare_terms(workspace, query)?
+    }?
+}
+
+priv fn render(term: Term, other: Term) -> str {
+    let out = "${term.label}\n"
+    if term.dependents.is_empty() { out.push("  No direct dependents.\n") }
+    for label in term.dependents {
+        out.push("  -> $label")
+        if other.dependents.contains(label) { out.push("  [shared]") }
+        out.push("\n")
+    }
+    out
+}
+
+priv fn run(args: [str]) -> str needs { std.sys.Fs } fails { moon_lander.Rejected, Problem } {
+    if args.is_empty() || (args.len() == 1 && (args[0] == "--help" || args[0] == "-h")) { return HELP }
+    let json = args.len() == 5 && args[4] == "--json"
+    if args[0] != "compare" || (args.len() != 4 && !json) { fail moon_lander.Rejected { reason: HELP } }
+    let request = Compare { left: args[2].clone(), right: args[3].clone() }
+    let report = dispatch(args[1], request)?
+    if json { return "${std.json.encode(report)}\n" }
+    "${render(report.left, report.right)}${render(report.right, report.left)}"
+}
+
+priv fn cli() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let output = run(std.os.args()) catch {
+        moon_lander.Rejected { reason } => {
+            std.sys.Stdio.eprintln("Rejected: $reason")
+            return 2
+        },
+        Problem { message } => {
+            std.sys.Stdio.eprintln("Compare failed: $message")
+            return 1
+        },
+    }
+    std.sys.Stdio.write_out(output) catch { std.sys.IoError { .. } => return 1 }
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    cli()
+}
