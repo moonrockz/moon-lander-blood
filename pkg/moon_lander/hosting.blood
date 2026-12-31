@@ -1,0 +1,191 @@
+namespace moon_lander
+
+@derive(Copy, Eq, Show)
+pub enum Phase { Starting, Start, Started, Stopping, Stop, Stopped }
+
+@derive(Copy, Eq, Show)
+pub enum Event { Started, Stopping, Stopped }
+
+@derive(Copy, Eq, Show)
+pub enum StopReason { Completed, Requested, StartFailed, Failed }
+
+@derive(Eq, Show)
+pub enum RegistrationError { Invalid(str), Duplicate { existing: str, attempted: str } }
+
+@derive(Eq, Show)
+pub enum HostError { Usage(str), Configuration(str), Application(str) }
+
+@derive(Eq, Show)
+pub enum Stage { Prepare, Hook { service: str, phase: Phase }, Command }
+
+@derive(Eq, Show)
+pub struct Failure { pub stage: Stage, pub error: HostError }
+
+/// No services exist if preparation failed. The caller owns the final state.
+pub struct Outcome<S> {
+    pub services: Option<S>
+    pub reason: StopReason
+    pub failures: Vec<Failure>
+    pub code: u8
+}
+
+priv struct Registration<T> {
+    priv name: str
+    priv service: T
+    priv phases: Vec<Phase>
+}
+
+/// A reusable service plan. T identifies the application's service implementation.
+pub struct Host<T> {
+    priv entries: Vec<Registration<T>> = []
+}
+
+pub fn Host.new<T: std.Storable>() -> Host<T> { Host<T> {} }
+
+// Use the ASCII subset of portable identifiers until Unicode folding is available.
+priv fn valid_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 128 || name.ends_with(".") { return false }
+    if !std.text.is_ascii_alpha(name.byte(0)) { return false }
+    for i in 1..name.len() {
+        let b = name.byte(i)
+        if !std.text.is_ascii_alpha(b) && !std.text.is_ascii_digit(b) && b != '-' && b != '_' && b != '.' { return false }
+    }
+    let base = std.text.ascii_lower_str(name.split(".")[0])
+    if base == "con" || base == "prn" || base == "aux" || base == "nul" { return false }
+    !(base.len() == 4 && (base.starts_with("com") || base.starts_with("lpt")) && std.text.is_ascii_digit(base.byte(3)))
+}
+
+pub fn Host.add<T: std.Storable>(
+    mut host: Host<T>, name: str, move service: T, phases: [Phase],
+) fails { RegistrationError } {
+    if !valid_name(name) { fail .Invalid(name.clone()) }
+    for entry in host.entries {
+        if std.text.eq_ignore_ascii_case(entry.name, name) {
+            fail .Duplicate { existing: entry.name.clone(), attempted: name.clone() }
+        }
+    }
+    host.entries.push(Registration { name: name.clone(), service, phases: phases.to_vec() })
+}
+
+@derive(Copy)
+priv struct Observer<S> { priv event: Event, priv notify: fn(mut S) -> () }
+
+/// Per-run state shared by all hooks, observers and the command.
+pub struct Run<S> {
+    pub services: S
+    priv cause: Option<StopReason> = .None
+    priv code: u8 = 0
+    priv requested: bool = false
+    priv raised: Vec<Event> = []
+    priv observers: Vec<Observer<S>> = []
+}
+
+pub fn Run.reason<S>(run: Run<S>) -> Option<StopReason> { run.cause }
+
+/// Select a process code without ending the command.
+pub fn Run.set_exit_code<S>(mut run: Run<S>, code: u8) { run.code = code }
+
+/// Only the first request can select a code. None preserves the application code.
+pub fn Run.request_stop<S>(mut run: Run<S>, code: Option<u8>) {
+    if run.requested { return }
+    run.requested = true
+    if code is .Some(value) { run.code = value }
+    if run.cause is .None { run.cause = .Some(.Requested) }
+}
+
+pub fn Run.on<S: std.Storable>(mut run: Run<S>, event: Event, notify: fn(mut S) -> ()) {
+    if run.raised.contains(event) { notify(mut run.services) }
+    else { run.observers.push(Observer { event, notify }) }
+}
+
+priv fn Run.raise<S: std.Storable>(mut run: Run<S>, event: Event) {
+    run.raised.push(event)
+    for listener in run.observers {
+        if listener.event == event {
+            let notify = listener.notify
+            notify(mut run.services)
+        }
+    }
+}
+
+priv fn status(failures: [Failure], application: u8) -> u8 {
+    for failure in failures {
+        if failure.error is .Usage | .Configuration { return 2 }
+    }
+    if failures.is_empty() { application } else { 1 }
+}
+
+/// The callbacks can use the caller's effects. Return errors as values so the
+/// host can complete shutdown and retain failures from multiple phases.
+pub fn Host.run<T: std.Storable, S: std.Storable>(
+    host: Host<T>,
+    prepare: () -> Result<S, HostError> from { prepare },
+    observe: (mut Run<S>, Event) -> () from { observe },
+    hook: (mut Run<S>, T, Phase) -> Result<(), HostError> from { hook },
+    command: (mut Run<S>) -> Result<(), HostError> from { command },
+) -> Outcome<S> {
+    let failures: Vec<Failure> = []
+    let services = match move prepare() {
+        .Ok(value) => value,
+        .Err(error) => {
+            failures.push(Failure { stage: .Prepare, error })
+            let code = status(failures, 0)
+            return Outcome { services: .None, reason: .StartFailed, failures, code }
+        },
+    }
+    let run = Run<S> { services }
+    let eligible = Vec.filled(host.entries.len(), false)
+    for phase in [Phase.Starting, .Start, .Started] {
+        for i in 0..host.entries.len() {
+            if run.cause is .Some { break }
+            let entry = host.entries[i]
+            let has_start = entry.phases.contains(.Start)
+            if entry.phases.contains(phase) {
+                match move hook(mut run, entry.service, phase) {
+                    .Ok => (),
+                    .Err(error) => {
+                        failures.push(Failure { stage: .Hook { service: entry.name.clone(), phase }, error })
+                        if run.cause is .None { run.cause = .Some(.StartFailed) }
+                        break
+                    },
+                }
+            }
+            if (phase == .Starting && !has_start) || (phase == .Start && has_start) {
+                eligible[i] = true
+            }
+        }
+    }
+    if run.cause is .None {
+        run.raise(.Started)
+        observe(mut run, .Started)
+    }
+    if run.cause is .None {
+        match move command(mut run) {
+            .Ok => if run.cause is .None { run.cause = .Some(.Completed) },
+            .Err(error) => {
+                if run.cause is .None { run.cause = .Some(.Failed) }
+                failures.push(Failure { stage: .Command, error })
+            },
+        }
+    }
+    run.raise(.Stopping)
+    observe(mut run, .Stopping)
+    for phase in [Phase.Stopping, .Stop, .Stopped] {
+        let i = host.entries.len()
+        while i > 0 {
+            i = i - 1
+            if !eligible[i] { continue }
+            let entry = host.entries[i]
+            if !entry.phases.contains(phase) { continue }
+            match move hook(mut run, entry.service, phase) {
+                .Ok => (),
+                .Err(error) => failures.push(Failure { stage: .Hook { service: entry.name.clone(), phase }, error }),
+            }
+        }
+    }
+    run.raise(.Stopped)
+    observe(mut run, .Stopped)
+    let code = status(failures, run.code)
+    let reason = run.cause ?? .Completed
+    Outcome { services: .Some(move run.services), reason, failures, code }
+}

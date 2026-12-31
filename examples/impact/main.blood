@@ -65,29 +65,67 @@ priv fn render(term: Term, other: Term) -> str {
     out
 }
 
-priv fn run(args: [str]) -> str needs { std.sys.Fs } fails { moon_lander.Rejected, Problem } {
-    if args.is_empty() || (args.len() == 1 && (args[0] == "--help" || args[0] == "-h")) { return HELP }
-    let json = args.len() == 5 && args[4] == "--json"
-    if args[0] != "compare" || (args.len() != 4 && !json) { fail moon_lander.Rejected { reason: HELP } }
-    let request = Compare { left: args[2].clone(), right: args[3].clone() }
-    let report = dispatch(args[1], request)?
-    if json { return "${std.json.encode(report)}\n" }
-    "${render(report.left, report.right)}${render(report.right, report.left)}"
+priv struct Session {
+    priv workspace: str
+    priv request: Compare
+    priv json: bool
+    priv output: str = ""
+}
+
+priv fn execute(mut session: Session) -> Result<(), moon_lander.HostError> needs { std.sys.Fs } {
+    let report = dispatch(session.workspace, session.request) catch {
+        moon_lander.Rejected { reason } => return .Err(.Usage(reason)),
+        Problem { message } => return .Err(.Application(message)),
+    }
+    session.output = if session.json {
+        "${std.json.encode(report)}\n"
+    } else {
+        "${render(report.left, report.right)}${render(report.right, report.left)}"
+    }
+    .Ok(())
 }
 
 priv fn cli() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
-    let output = run(std.os.args()) catch {
-        moon_lander.Rejected { reason } => {
-            std.sys.Stdio.eprintln("Rejected: $reason")
-            return 2
-        },
-        Problem { message } => {
-            std.sys.Stdio.eprintln("Compare failed: $message")
-            return 1
-        },
+    let args = std.os.args()
+    if args.is_empty() || (args.len() == 1 && (args[0] == "--help" || args[0] == "-h")) {
+        std.sys.Stdio.write_out(HELP) catch { std.sys.IoError { .. } => return 1 }
+        return 0
     }
-    std.sys.Stdio.write_out(output) catch { std.sys.IoError { .. } => return 1 }
-    0
+    let json = args.len() == 5 && args[4] == "--json"
+    if args[0] != "compare" || (args.len() != 4 && !json) {
+        std.sys.Stdio.eprintln("Rejected: $HELP")
+        return 2
+    }
+
+    // The output service flushes a complete report during shutdown.
+    let host = moon_lander.Host.new<()>()
+    host.add("output", (), [.Stop]) catch {
+        error => { std.sys.Stdio.eprintln("$error"); return 1 },
+    }
+    let outcome = host.run<(), Session>(
+        { => .Ok(Session {
+            workspace: args[1].clone()
+            request: Compare { left: args[2].clone(), right: args[3].clone() }
+            json
+        }) },
+        { _, _ => () },
+        { run, _, _ =>
+            if run.reason() == .Some(.Completed) {
+                std.sys.Stdio.write_out(run.services.output) catch {
+                    std.sys.IoError { .. } => return .Err(.Application("Cannot write report.")),
+                }
+            }
+            .Ok(())
+        },
+        { run => execute(mut run.services) },
+    )
+    for failure in outcome.failures {
+        match failure.error {
+            .Usage(reason) => std.sys.Stdio.eprintln("Rejected: $reason"),
+            .Application(message) | .Configuration(message) => std.sys.Stdio.eprintln("Compare failed: $message"),
+        }
+    }
+    outcome.code
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {

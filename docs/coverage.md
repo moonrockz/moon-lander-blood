@@ -1,42 +1,54 @@
 # Moon-Lander 0.1.0 coverage on Blood 0.0.28
 
+## Verify the binding
+
+The [suite](https://github.com/moonrockz/moon-lander-suite) owns the portable
+requirements, terminology and expected traces. [suite.lock](../conformance/suite.lock)
+records the suite commit and kit digest for this binding. The ordinary
+Blood build and tests need no sibling checkout.
+
+Run the following from the Blood repository to check the binding against
+a suite checkout at the pinned revision. Python 3.10+, mise and Git are
+required for the comparison.
+
+```sh
+python3 conformance/check.py ../moon-lander-suite
+```
+
+The check verifies the suite lock, runs the tagged native tests without
+cached verdicts, and compares the complete set of supported IDs and scenario
+names. The tests implement assertions in Blood. This check does not interpret
+Gherkin steps or establish parity with another language.
+
 ## Demonstrated behavior
 
-The [mediator tests](../pkg/moon_lander/mediator_tests.blood) implement three
-examples from [the suite's messaging feature](https://github.com/moonrockz/moon-lander-suite/blob/d55936432beeacdf5d67e75aaa917d6f35f085a6/conformance/kit/messaging.feature).
-The identifiers and scenario names match that revision. Run the native Blood
-tests with `mise x github:anomalyco/blood@0.0.28 -- blood test -k '@case.j2.'`.
-They need no sibling checkouts.
+| Test file | Suite cases |
+| --- | --- |
+| [Hosting](../pkg/moon_lander/hosting_tests.blood) | All eight `@case.host.*` examples in `hosting.feature` |
+| [Mediator](../pkg/moon_lander/mediator_tests.blood) | `@case.j2.reply`, `@case.j2.reject` and `@case.j2.nested` in `messaging.feature` |
 
-| Stable case ID | Scenario | Observation |
-| --- | --- | --- |
-| `@case.j2.reply` | Middleware transforms a contextual reply once | Hello and Ada yield `Hello Ada!` after one handler call. |
-| `@case.j2.reject` | Rejection bypasses the handler | The reason is `closed` and the call count is zero. |
-| `@case.j2.nested` | Two middleware layers surround one reply | The trace is `blue:outer,blue:inner,blue:handler,blue:inner-end,blue:outer-end` and the reply is `okIO`. |
-
-Additional library tests cover the empty pipeline, first rejection and
-preservation of typed handler failures. The [application tests](../examples/impact/main_tests.blood)
-use an in-memory filesystem and captured streams to exercise help, invalid
-arguments, missing or malformed data, ambiguous or unknown labels and both
-report formats.
+The [impact tests](../examples/impact/main_tests.blood) use an in-memory
+filesystem and captured streams to exercise the hosted CLI, including help,
+bad arguments, missing or malformed data, ambiguous or unknown labels and
+both report formats.
 
 ## Gaps
 
-These are direct Blood tests for ML-2a. There is no Gherkin runner or suite
-result exporter. The other 47 required IDs at that revision are outside this
-slice. Settings and provenance, profiles, time limits, diagnostics, structured
-logging, publication, cancellation, actors and eventing remain unimplemented.
-The synchronous hooks support validation and successful reply edits. They do
-not provide general recovery or cleanup.
+The binding covers 11 of 58 shared cases. The synchronous host accepts
+ASCII service identifiers, using a letter first and letters, digits,
+underscores, hyphens and dots thereafter. It rejects trailing dots, reserved
+device names and names over 128 bytes. Unicode service names, process
+signals, task supervision and shutdown deadlines remain outside this driver.
+The application supplies argument parsing and preparation.
 
-The CLI fixture covers one level of dependency labels. RDF, IRIs, transitive
-paths and source locations belong to the consuming product.
+The other 47 cases cover configuration, profiles, time limits, diagnostics,
+logging, publication, cancellation, actors and eventing. The impact fixture
+covers direct dependency labels only. RDF and graph traversal belong to
+the consuming product.
 
 ## Follow-up work
 
-1. Exercise a real Mission Control adapter in its own repository, preserving
-   its graph rules and CLI diagnostics.
-2. Add automated comparison of supported IDs, scenario names and results with
-   a pinned suite kit.
+1. Exercise a real Mission Control adapter in its own repository.
+2. Qualify runtime-specific hosting capabilities against further suite examples.
 3. Start ML-1a with greeting defaults, explicit file selection and environment
    overrides, checking each winning source.

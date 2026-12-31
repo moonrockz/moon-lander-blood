@@ -1,0 +1,274 @@
+namespace moon_lander
+
+priv struct Session {
+    priv trace: Vec<str> = []
+    priv count: u64 = 0
+    priv seen: Vec<u64> = []
+    priv causes: Vec<Option<StopReason>> = []
+}
+
+priv fn event_name(event: Event) -> str {
+    match event { .Started => "Started", .Stopping => "Stopping", .Stopped => "Stopped" }
+}
+
+priv fn phase_name(phase: Phase) -> str {
+    match phase {
+        .Starting => "Starting", .Start => "Start", .Started => "Started",
+        .Stopping => "Stopping", .Stop => "Stop", .Stopped => "Stopped",
+    }
+}
+
+test "@case.host.lifecycle One run shares services across six ordered passes" {
+    let host = Host.new<str>()
+    let phases = [Phase.Starting, .Start, .Started, .Stopping, .Stop, .Stopped]
+    host.add("A", "A", phases)?
+    host.add("B", "B", phases)?
+    let builds = 0u64
+    let out = host.run<str, Session>(
+        { => builds = builds + 1; .Ok(Session {}) },
+        { run, event => run.services.trace.push(event_name(event)) },
+        { run, id, phase =>
+            run.services.trace.push("$id.${phase_name(phase)}")
+            if phase == .Stop { run.services.seen.push(run.services.count) }
+            .Ok(())
+        },
+        { run =>
+            run.services.count = run.services.count + 1
+            run.services.trace.push("command")
+            .Ok(())
+        },
+    )
+    assert builds == 1
+    let .Some(state) = out.services else { assert false; return }
+    assert state.seen == [1u64, 1u64]
+    assert std.text.join(state.trace, ",") == "A.Starting,B.Starting,A.Start,B.Start,A.Started,B.Started,Started,command,Stopping,B.Stopping,A.Stopping,B.Stop,A.Stop,B.Stopped,A.Stopped,Stopped"
+    assert out.reason == .Completed && out.code == 0 && out.failures.is_empty()
+}
+
+@derive(Copy, Eq)
+priv enum Behavior { Normal, FailA, Request, FailCommand, Late, FailStarted, FailStarting, ReadyStop }
+
+priv fn exercise(host: Host<str>, behavior: Behavior) -> Outcome<Session> {
+    host.run<str, Session>(
+        { => .Ok(Session {}) },
+        { run, event =>
+            run.services.trace.push(event_name(event))
+            if event == .Started && behavior == .ReadyStop { run.request_stop(.Some(6)) }
+        },
+        { run, id, phase =>
+            run.services.trace.push("$id.${phase_name(phase)}")
+            if phase == .Start && id == "A" {
+                if behavior == .Request {
+                    run.request_stop(.Some(7))
+                    run.request_stop(.Some(9))
+                }
+                if behavior == .FailA { return .Err(.Application("start")) }
+            }
+            if phase == .Starting && behavior == .FailStarting { return .Err(.Application("early")) }
+            if phase == .Started && behavior == .FailStarted { return .Err(.Application("late")) }
+            if phase == .Stop && behavior == .FailCommand {
+                run.request_stop(.Some(5))
+                run.services.causes.push(run.reason())
+                return .Err(.Application("close $id"))
+            }
+            .Ok(())
+        },
+        { run =>
+            if behavior == .Late {
+                run.services.trace.push("entry")
+                run.on(.Started, { state => state.trace.push("late") })
+                run.services.trace.push("return")
+            } else {
+                run.services.trace.push("command")
+            }
+            if behavior == .FailCommand { return .Err(.Application("write")) }
+            .Ok(())
+        },
+    )
+}
+
+priv fn trace(out: Outcome<Session>) -> str {
+    let .Some(state) = out.services else { return "no services" }
+    std.text.join(state.trace, ",")
+}
+
+test "@case.host.registration A duplicate leaves the service plan intact" {
+    let host = Host.new<str>()
+    host.add("Store", "Store", [.Start])?
+    let result = try host.add("store", "other", [.Start])
+    assert result == .Err(.Duplicate { existing: "Store", attempted: "store" })
+    assert trace(exercise(host, .Normal)) == "Store.Start,Started,command,Stopping,Stopped"
+}
+
+test "@case.host.prepare Invalid configuration prevents startup" {
+    let host = Host.new<str>()
+    host.add("A", "A", [.Start, .Stop])?
+    let events = false
+    let hooks = false
+    let invoked = false
+    let out = host.run<str, Session>(
+        { => .Err(.Configuration("port")) },
+        { _, _ => events = true },
+        { _, _, _ => hooks = true; .Ok(()) },
+        { _ => invoked = true; .Ok(()) },
+    )
+    assert !events && !hooks && !invoked
+    assert out.services is .None && out.code == 2
+    assert out.failures == [Failure { stage: .Prepare, error: .Configuration("port") }]
+}
+
+test "@case.host.partial A failed start cleans up only eligible services" {
+    let host = Host.new<str>()
+    host.add("A", "A", [.Start, .Stop])?
+    host.add("B", "B", [.Stop])?
+    host.add("C", "C", [.Start, .Stop])?
+    let out = exercise(host, .FailA)
+    assert trace(out) == "A.Start,Stopping,B.Stop,Stopped"
+    assert out.failures == [Failure { stage: .Hook { service: "A", phase: .Start }, error: .Application("start") }]
+    assert out.reason == .StartFailed && out.code == 1
+}
+
+test "@case.host.request A successful start can request shutdown" {
+    let host = Host.new<str>()
+    host.add("A", "A", [.Start, .Stop])?
+    host.add("B", "B", [.Start, .Stop])?
+    let out = exercise(host, .Request)
+    assert trace(out) == "A.Start,Stopping,A.Stop,Stopped"
+    assert out.reason == .Requested && out.code == 7 && out.failures.is_empty()
+}
+
+test "@case.host.late A late readiness observer runs immediately once" {
+    let out = exercise(Host.new<str>(), .Late)
+    assert trace(out) == "Started,entry,late,return,Stopping,Stopped"
+}
+
+test "@case.host.failures Cleanup records every failure without replacing the first cause" {
+    let host = Host.new<str>()
+    host.add("A", "A", [.Stop])?
+    host.add("B", "B", [.Stop])?
+    let out = exercise(host, .FailCommand)
+    assert trace(out) == "Started,command,Stopping,B.Stop,A.Stop,Stopped"
+    assert out.failures == [
+        Failure { stage: .Command, error: .Application("write") },
+        Failure { stage: .Hook { service: "B", phase: .Stop }, error: .Application("close B") },
+        Failure { stage: .Hook { service: "A", phase: .Stop }, error: .Application("close A") },
+    ]
+    let .Some(state) = out.services else { assert false; return }
+    assert state.causes == [Option.Some(StopReason.Failed), .Some(.Failed)]
+    assert out.reason == .Failed && out.code == 1
+}
+
+test "@case.host.reuse A second run has a fresh lifetime" {
+    let host = Host.new<str>()
+    host.add("A", "A", [.Start, .Stop])?
+    let first = exercise(host, .FailA)
+    assert trace(first) == "A.Start,Stopping,Stopped"
+    assert first.code == 1
+    let second = exercise(host, .Normal)
+    assert trace(second) == "A.Start,Started,command,Stopping,A.Stop,Stopped"
+    assert second.code == 0 && second.failures.is_empty()
+}
+
+test "eligibility distinguishes failure in Starting from failure in Started" {
+    let host = Host.new<str>()
+    host.add("A", "A", [.Starting, .Started, .Stop])?
+    host.add("B", "B", [.Stop])?
+    assert trace(exercise(host, .FailStarting)) == "A.Starting,Stopping,Stopped"
+    assert trace(exercise(host, .FailStarted)) == "A.Starting,A.Started,Stopping,B.Stop,A.Stop,Stopped"
+}
+
+test "readiness may stop a fully started run before command admission" {
+    let host = Host.new<str>()
+    host.add("A", "A", [.Start, .Stop])?
+    let out = exercise(host, .ReadyStop)
+    assert trace(out) == "A.Start,Started,Stopping,A.Stop,Stopped"
+    assert out.code == 6 && out.reason == .Requested
+}
+
+test "a failed stop request preserves the cause but does not earn cleanup" {
+    let host = Host.new<()>()
+    host.add("store", (), [.Start, .Stop])?
+    let out = host.run<(), Session>(
+        { => .Ok(Session {}) },
+        { run, event => run.services.trace.push(event_name(event)) },
+        { run, _, phase =>
+            run.services.trace.push(phase_name(phase))
+            run.request_stop(.Some(7))
+            .Err(.Application("open"))
+        },
+        { run => run.services.trace.push("command"); .Ok(()) },
+    )
+    assert trace(out) == "Start,Stopping,Stopped"
+    assert out.reason == .Requested && out.code == 1 && out.failures.len() == 1
+}
+
+test "cleanup failures affect status independently of normal completion" {
+    let host = Host.new<()>()
+    host.add("report", (), [.Stopping, .Stop, .Stopped])?
+    let out = host.run<(), Session>(
+        { => .Ok(Session {}) },
+        { _, _ => () },
+        { run, _, phase =>
+            run.services.trace.push(phase_name(phase))
+            if phase == .Stopping { return .Err(.Application("flush")) }
+            if phase == .Stop { return .Err(.Configuration("target")) }
+            .Ok(())
+        },
+        { run =>
+            run.set_exit_code(42)
+            run.on(.Stopping, { state => state.trace.push("first") })
+            run.on(.Stopping, { state => state.trace.push("second") })
+            run.on(.Stopped, { state => state.trace.push("last") })
+            .Ok(())
+        },
+    )
+    assert trace(out) == "first,second,Stopping,Stop,Stopped,last"
+    assert out.reason == .Completed && out.code == 2 && out.failures.len() == 2
+}
+
+test "application codes do not stop a run and observers belong to one invocation" {
+    let host = Host.new<str>()
+    for code in [0u8, 255u8] {
+        let out = host.run<str, Session>(
+            { => .Ok(Session {}) },
+            { _, _ => () },
+            { _, _, _ => .Ok(()) },
+            { run =>
+                run.set_exit_code(code)
+                if code == 0 { run.on(.Stopped, { state => state.trace.push("once") }) }
+                .Ok(())
+            },
+        )
+        assert out.code == code && out.reason == .Completed
+        assert trace(out) == (if code == 0 { "once" } else { "" })
+    }
+}
+
+test "service names reject unsafe components and preserve boundary spellings" {
+    let host = Host.new<str>()
+    let longest = ""
+    for _ in 0..128 { longest.push("a") }
+    for name in ["", " a", "1a", "a.", "a/b", "NUL.log", "lpt0", "COM9", "prn", "é", "${longest}b"] {
+        assert (try host.add(name, "bad", [.Start])) == .Err(.Invalid(name.clone()))
+    }
+    host.add("a", "one", [.Start])?
+    host.add(longest, "max", [.Start])?
+    host.add("Store.db-1_v", "safe", [.Start])?
+    assert trace(exercise(host, .Normal)) == "one.Start,max.Start,safe.Start,Started,command,Stopping,Stopped"
+}
+
+test "a request without a code keeps the application code and beats later requests" {
+    let host = Host.new<()>()
+    let out = host.run<(), ()>(
+        { => .Ok(()) },
+        { _, _ => () },
+        { _, _, _ => .Ok(()) },
+        { run =>
+            run.set_exit_code(42)
+            run.request_stop(.None)
+            run.request_stop(.Some(7))
+            .Ok(())
+        },
+    )
+    assert out.reason == .Requested && out.code == 42
+}
