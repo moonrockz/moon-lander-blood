@@ -1,0 +1,59 @@
+"""Compare this binding's native tests with the pinned Moon-Lander suite."""
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+MESSAGING = {"@case.j2.reply", "@case.j2.reject", "@case.j2.nested"}
+
+
+def expected_tests(suite):
+    pin = subprocess.check_output(
+        [sys.executable, "conformance/check.py", "--lock"], cwd=suite
+    )
+    if pin != (ROOT / "conformance/suite.lock").read_bytes():
+        sys.exit("Suite revision or kit content differs from conformance/suite.lock")
+    kit = suite / "conformance/kit"
+    required = set((kit / "required.txt").read_text().splitlines())
+    supported = MESSAGING | {tag for tag in required if tag.startswith("@case.host.")}
+    tests = set()
+    for feature in kit.glob("*.feature"):
+        tag = None
+        for line in feature.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line.startswith("@"):
+                for word in line.split():
+                    if word.startswith("@case."):
+                        tag = word
+            elif line.startswith("Scenario:"):
+                if tag in supported:
+                    tests.add(f"{tag} {line.removeprefix('Scenario:').strip()}")
+                tag = None
+    if len(tests) != len(supported) or supported == MESSAGING:
+        sys.exit("Missing supported scenarios in the suite kit")
+    return tests, len(required)
+
+
+def main():
+    if len(sys.argv) != 2:
+        sys.exit("Usage: python3 conformance/check.py PATH_TO_SUITE")
+    expected, total = expected_tests(Path(sys.argv[1]))
+    report = json.loads(subprocess.check_output(
+        ["mise", "x", "github:anomalyco/blood@0.0.28", "--", "blood", "--json",
+         "test", "--engine", "native", "-k", "@case."],
+        cwd=ROOT, env={**os.environ, "BLOOD_NO_VERDICT_CACHE": "1"},
+    ))
+    names = [case["name"].removeprefix("moon_lander.") for case in report["choices"]]
+    if sorted(names) != sorted(expected):
+        sys.exit(f"Case mismatch. Missing {expected - set(names)}, "
+                 f"unexpected {set(names) - expected}, duplicates {len(names) - len(set(names))}")
+    if not report["ok"] or report["passed"] != len(names) or report["executed"] != len(names):
+        sys.exit("Every supported test must execute and pass")
+    print(f'{len(names)} of {total} suite cases matched and passed on {report["target"]}')
+
+
+if __name__ == "__main__":
+    main()

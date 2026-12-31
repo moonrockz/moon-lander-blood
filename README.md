@@ -1,13 +1,35 @@
 # Moon-Lander for Blood
 
-`moon_lander` 0.1.0 sends a typed request through ordered middleware to one
-handler. A policy can reject the request before any handler work. The caller
-can catch `moon_lander.Rejected` separately from application failures.
+`moon_lander` 0.1.0 provides a typed application host and request dispatch.
+The [Moon-Lander Suite](https://github.com/moonrockz/moon-lander-suite)
+owns the hosting model in `kb/hosting.md`, the portable requirements in
+`kb/contracts.md` and the scenarios in `conformance/kit/hosting.feature`.
+Use the revision in [suite.lock](conformance/suite.lock) for this binding.
 
-The [library](pkg/moon_lander/mediator.blood) has no host capabilities or
-package dependencies. Blood checks the context, request, reply and handler
-effects at the call site. The application binds its handler in a typed function
-such as [dispatch](examples/impact/main.blood). No registry is involved.
+The [Blood library](pkg/moon_lander) has no host capabilities or package
+dependencies. Your application supplies the effects used by hooks and commands.
+
+## Host a command in Blood
+
+The [compare application](examples/impact/main.blood) uses
+[Host](pkg/moon_lander/hosting.blood) to prepare a session, dispatch a typed
+request and flush the finished report from an output service.
+
+1. Create `moon_lander.Host.new<T>()`. Choose a type for registered services,
+   such as an enum, or `()` for a single implementation. Register each with
+   `host.add(name, value, phases)?`. Registration can fail with
+   `RegistrationError.Invalid` or `RegistrationError.Duplicate`.
+2. Call `host.run<T, S>` with four inline callbacks. The factory returns
+   `Result<S, HostError>`. The observer receives the run and a lifetime
+   event. The hook receives the run, service value and phase. The command
+   receives the run. Both hook and command return `Result<(), HostError>`
+   so the host can record a failure and continue cleanup.
+3. Use `run.services` for the typed state, `run.on` for a noncapturing
+   listener, `run.request_stop(.None)` to stop cooperatively or
+   `run.set_exit_code(code)` to select a status without stopping.
+4. Inspect `outcome.reason`, `outcome.failures` and `outcome.code` in the
+   caller. Each failure identifies its stage. `outcome.services` returns
+   the final state when preparation succeeded.
 
 ## Run the example
 
@@ -96,7 +118,7 @@ test "three items plus shipping" {
 
 Run `blood_local --frozen test` there, then `cd "$repo"` to return.
 
-## Dispatch rules
+## Dispatch a request in Blood
 
 - `Middleware<C, Q, R>` borrows the context and request. Its optional
   `before` and `after` functions are noncapturing. Pass per-call data in
