@@ -91,13 +91,13 @@ jobs:
           python3 check.py
 
       - name: Package the documentation
-        if: github.ref == 'refs/heads/main' && inputs.publish_docs
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.publish_docs)
         uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: site/dist/moon-lander-blood
 
   publish:
-    if: github.ref == 'refs/heads/main' && inputs.publish_docs
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.publish_docs)
     needs: verify
     runs-on: ubuntu-24.04
     timeout-minutes: 10

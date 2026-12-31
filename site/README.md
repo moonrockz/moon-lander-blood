@@ -37,12 +37,16 @@ and capability links when adding a public namespace. Keep the portable
 model in the [suite](https://github.com/moonrockz/moon-lander-suite).
 Check the [binding coverage](../docs/coverage.md) when changing the suite pin.
 
+## Publish
+
 [Blood CI](../.github/workflows/ci.yml) builds the site and verifies the
-sitemap, links, assets and copyable examples. For a publication, select
-GitHub Actions as the repository's Pages source, then run Blood CI on
-`main` with `publish_docs` enabled. The deployment job publishes only
-the verified project directory to
-[the project URL](https://moonrockz.github.io/moon-lander-blood/).
+sitemap, links, assets and copyable examples. Each push to `main` publishes
+the verified project directory to [GitHub Pages](https://moonrockz.github.io/moon-lander-blood/)
+after all checks pass. Pull requests only run verification.
+
+To republish without a new commit, run Blood CI on `main` with
+`publish_docs` enabled. Leave it unchecked for a verification-only run.
+The repository uses GitHub Actions as its Pages source.
 
 ## Artwork and licenses
 
