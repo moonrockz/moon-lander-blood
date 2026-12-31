@@ -9,6 +9,10 @@ Use the revision in [suite.lock](conformance/suite.lock) for this binding.
 The [Blood library](pkg/moon_lander) has no host capabilities or package
 dependencies. Your application supplies the effects used by hooks and commands.
 
+The [documentation site](site/README.md) uses Blood Web and includes a
+quickstart, API guides and a summary of suite coverage. The examples on
+the Hosting and Mediator pages run as part of the workspace tests.
+
 ## Find a capability
 
 Install one package at `pkg/moon_lander`. Each public capability has a

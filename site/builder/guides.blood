@@ -1,0 +1,93 @@
+namespace lander_docs
+
+priv fn snippet(mut v: web.View<()>, label: str, source: str) {
+    v.div(class: "snippet") { v =>
+        v.div(class: "toolbar") { v =>
+            v.text(label)
+            v.el("button") { v =>
+                v.attr("type", "button")
+                v.tap(.Copy { text: source.clone(), done: "Copied" })
+                v.text("Copy")
+            }
+        }
+        v.pre { v => v.code { v => v.text(source) } }
+    }
+}
+
+priv fn entry(mut v: web.View<()>, symbol: str, detail: str) {
+    v.div(class: "entry") { v =>
+        v.code { v => v.text(symbol) }
+        v.p { v => v.text(detail) }
+    }
+}
+
+priv fn quickstart(mut v: web.View<()>) {
+    v.h2 { v => v.text("Run the compare command") }
+    v.p { v => v.text("With Git and mise installed, clone the repository. The shell function selects Blood 0.0.28 for this session.") }
+    snippet(mut v, "Shell", "git clone ${repo()}.git\ncd moon-lander-blood\nblood_local() { mise x github:anomalyco/blood@0.0.28 -- blood \"$@\"; }\nblood_local test\nblood_local run impact.main -- compare examples/impact/harbor Bot 'Human agent'")
+    v.p { v => v.text("Both labels share First reply time. Only Human agent lists First human reply time. Add --json for a structured report.") }
+    v.link("${repo()}/blob/main/examples/impact/main.blood") { v => v.text("Read the impact application") }
+    v.h2 { v => v.text("Add the library") }
+    v.p { v => v.text("In your own Blood package, add the single dependency below. Commit the generated lock file to pin the revision. Your application supplies any effects for commands and service hooks.") }
+    snippet(mut v, "Shell", "blood_local pkg add ${repo()}.git --branch main --path pkg/moon_lander")
+    v.p { v => v.text("Copy a test from Hosting or Mediator into your package, change the namespace to your package name and run blood_local --frozen test.") }
+    v.h2 { v => v.text("Upgrade from 0.1.0") }
+    v.p { v => v.text("Version 0.2.0 moves the public names into two namespaces. Keep the same package path and update the dependency pin and call sites together.") }
+    entry(mut v, "moon_lander.hosting", "Move all host types here, including Host, Run, Outcome, Phase and HostError. Calls on an existing host stay the same.")
+    entry(mut v, "moon_lander.mediator", "Move send, Middleware and Rejected here. For example, call moon_lander.mediator.send in place of moon_lander.send.")
+}
+
+priv fn hosting(mut v: web.View<()>, source: str) {
+    v.h2 { v => v.text("Share state with a command") }
+    v.p { v => v.text("The factory initializes a counter. Its Start hook adds one and the command doubles the result. Each call to run creates fresh state.") }
+    snippet(mut v, "hosting.blood", source)
+    v.h2 { v => v.text("Public API") }
+    entry(mut v, "Host<T>", "Create a plan with Host.new<T>(). Use add to register a name, service value and list of phases. Call run with a factory, observer, hook and command.")
+    entry(mut v, "RegistrationError", "An invalid identifier or case-insensitive duplicate fails registration. Use unique ASCII names beginning with a letter.")
+    entry(mut v, "Phase", "Starting, Start and Started visit registered services in order. Stopping, Stop and Stopped visit eligible services in reverse.")
+    entry(mut v, "Run<S>", "Access services, inspect reason(), attach a listener with on, set_exit_code without stopping or request_stop cooperatively.")
+    entry(mut v, "Event", "Listen for Started, Stopping or Stopped. A late listener receives an event that has already occurred immediately.")
+    entry(mut v, "Outcome<S>", "Inspect code, reason, failures and optional final services. A failed factory leaves services empty.")
+    entry(mut v, "StopReason", "Completed, Requested, StartFailed or Failed describes why the run ended. Cleanup can add further failures.")
+    entry(mut v, "Failure · Stage · HostError", "A failure pairs its stage (Prepare, Hook or Command) with an error. Usage and Configuration select exit code 2. Other failures select 1.")
+}
+
+priv fn mediator(mut v: web.View<()>, source: str) {
+    v.h2 { v => v.text("Reject an empty parcel") }
+    v.p { v => v.text("The context is the unit price. The request is an item count. The policy rejects zero items and the counter proves the handler never ran.") }
+    snippet(mut v, "mediator.blood", source)
+    v.h2 { v => v.text("Public API") }
+    entry(mut v, "send(context, request, layers)", "Supply an inline handler after the arguments. An accepted request calls it once. The caller provides its effects and receives any handler failures unchanged.")
+    entry(mut v, "Middleware<C, Q, R>", "Before hooks inspect the context and request in list order. After hooks can edit a successful reply in reverse order. Pass data through context because these hooks cannot capture locals.")
+    entry(mut v, "Rejected", "Return a reason from a before hook to stop all later checks and skip the handler. Reserve this error for policy decisions.")
+}
+
+priv fn coverage(mut v: web.View<()>) {
+    v.h2 { v => v.text("11 of 58 suite cases") }
+    v.p { v => v.text("The suite defines the portable contracts. The Blood check matches each supported case ID and scenario name to a passing native test at the locked suite revision.") }
+    entry(mut v, "moon_lander.hosting", "All eight @case.host.* scenarios cover registration, lifecycle order, preparation, reuse, late listeners, stop requests, partial startup and failures.")
+    entry(mut v, "moon_lander.mediator", "Three messaging scenarios pass — @case.j2.reply, @case.j2.reject and @case.j2.nested.")
+    v.h2 { v => v.text("Remaining work") }
+    v.p { v => v.text("The 47 remaining scenarios include configuration and profiles, diagnostics, logging, deadlines, cancellation, publication, actors and eventing. The current host is synchronous and uses ASCII service identifiers.") }
+    v.link("${repo()}/blob/main/docs/coverage.md") { v => v.text("Reproduce the coverage check") }
+    v.h2 { v => v.text("Shared requirements") }
+    v.p { v => v.text("Use the Moon-Lander Suite for the hosting model, capability contracts and scenarios across language bindings.") }
+    v.link("https://github.com/moonrockz/moon-lander-suite") { v => v.text("Open the Moon-Lander Suite") }
+}
+
+priv fn guide(mut v: web.View<()>, page: Page, host: str, dispatch: str) {
+    let label = match page {
+        .Hosting => "moon_lander.hosting", .Mediator => "moon_lander.mediator",
+        .Coverage => "Suite conformance", _ => "Getting started",
+    }
+    v.el("article", class: "wrap") { v =>
+        v.cls_text("p", "eyebrow", label)
+        v.h1 { v => v.text(page_name(page)) }
+        v.cls_text("p", "lead", description(page))
+        match page {
+            .Quickstart => quickstart(mut v), .Hosting => hosting(mut v, host),
+            .Mediator => mediator(mut v, dispatch), .Coverage => coverage(mut v), .Overview => (),
+        }
+        v.link("${base()}/#capabilities", class: "button") { v => v.text("All capabilities"); arrow(mut v) }
+    }
+}
