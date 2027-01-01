@@ -93,9 +93,20 @@ Hello, Grace! (from examples/hello/hello.toml)
 Hello, Ada! (from HELLO_GREETING__NAME)
 ```
 
-Call `moon_lander.configuration.load(options)` with `std.sys.Fs` and
-`std.sys.Env` to capture the selected file and environment. Supply inline
-TOML in `options.defaults`. By default, `<app>.toml` is optional. Setting
+**Upgrading from 0.4.0.** Replace `configuration.load(options)` with a
+call that passes the captured environment and a file reader. This keeps
+host capabilities in your application. A package that only uses the
+mediator or in-memory settings can check the entire dependency with
+`caps: []`.
+
+```blood
+let settings = moon_lander.configuration.load(options, std.sys.Env.vars()) { path =>
+    try std.sys.Fs.read(path)
+}?
+```
+
+The caller needs `std.sys.Fs` and `std.sys.Env` for this example.
+Supply inline TOML in `options.defaults`. By default, `<app>.toml` is optional. Setting
 `options.file` selects a single required TOML file instead. Try
 `blood_local run hello.main -- missing.toml` to see the host exit with
 code 2 before the command runs.
@@ -304,7 +315,7 @@ test "three items plus shipping" {
 }
 ```
 
-Run `blood_local --frozen test` there, then `cd "$repo"` to return.
+Run `blood_local --frozen check` and `blood_local --frozen test` there, then `cd "$repo"` to return.
 
 ## Dispatch a request in Blood
 

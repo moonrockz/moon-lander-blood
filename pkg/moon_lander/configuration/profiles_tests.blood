@@ -227,3 +227,14 @@ test "selected malformed profiles fail and inactive candidates stay unread" {
     let result = try resolve(project(.Selected(["bad"])), .Some(""), [], files)
     assert result is .Err(.InvalidToml { source: .File("check.profile.bad.toml"), .. })
 }
+
+test "the caller supplies file reads and malformed UTF-8 fails at the selected path" {
+    let paths: Vec<str> = []
+    let result = try load(project(.Selected(["private"])), []) { path =>
+        paths.push(path.clone())
+        if path == "check.toml" { return .Ok([]) }
+        .Ok([255u8])
+    }
+    assert paths == ["check.toml", "check.profile.private.toml"]
+    assert result is .Err(.UnreadableFile("check.profile.private.toml"))
+}

@@ -37,7 +37,7 @@ priv fn topics(page: Page) -> Vec<Topic> {
         .Configuration => [
             Topic { title: "Choose inputs", entries: [
                 ("Options", "Set app to a name containing ASCII letters, digits, hyphens or underscores. The defaults field takes inline TOML and defaults to empty text. Deployment and profile discovery are independent opt-ins. Both default to None."),
-                ("load", "Read the optional <app>.toml and the environment through the caller’s Fs and Env effects. Selecting an explicit path replaces the implicit file and makes the selected file mandatory."),
+                ("load", "Pass captured environment pairs and a reader returning file bytes or an I/O error. Only selected files are requested. Selecting an explicit path replaces the implicit file and makes the selected file mandatory."),
                 ("resolve", "Resolve captured TOML contents and environment pairs without I/O. Pass None for an absent primary file. Supply adjacent files as optional path and TOML pairs. Ordinary environment overrides always win."),
             ] },
             Topic { title: "Select profiles", entries: [

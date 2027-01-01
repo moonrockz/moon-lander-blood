@@ -34,6 +34,9 @@ priv fn quickstart(mut v: web.View<()>) {
     for page in capabilities() {
         v.p { v => v.link(guide_url(page)) { v => v.text("${page_name(page)} example →") } }
     }
+    v.h2 { v => v.text("Upgrade from 0.4.0") }
+    v.p { v => v.text("Pass the environment and file reader to configuration.load. This keeps filesystem and environment access in your application. The library requires no host grants.") }
+    snippet(mut v, "Blood", "let settings = moon_lander.configuration.load(options, std.sys.Env.vars()) { path =>\n    try std.sys.Fs.read(path)\n}?")
     v.h2 { v => v.text("Upgrade from 0.1.0") }
     v.p { v => v.text("Version 0.2.0 moves the public names into two namespaces. Keep the same package path and update the dependency pin and call sites together.") }
     entry(mut v, "moon_lander.hosting", "Move all host types here, including Host, Run, Outcome, Phase and HostError. Calls on an existing host stay the same.")
