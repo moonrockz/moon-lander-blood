@@ -120,3 +120,17 @@ test "validation distinguishes a record default from an explicit setting" {
     assert issues.len() == 1
     assert issues[0].locations[1] == Location { path: "server.max_workers", source: .Defaults }
 }
+
+test "an empty table is not an absent scalar default" {
+    let snapshot = settings("ir.layout={}")?
+    let .Err(.Decode { path, sources, .. }) = try snapshot.bind<Ir>("ir") else { assert false; return }
+    assert path == "ir.layout"
+    assert sources == [.File("check.toml")]
+}
+
+test "a higher empty table preserves contributing leaves" {
+    let snapshot = settings("server.port.a=1", [("CHECK_SERVER__PORT", "{}")])?
+    port_error(snapshot, [.File("check.toml")])
+    let nested = settings("server.port.a={}")?
+    port_error(nested, [.File("check.toml")])
+}

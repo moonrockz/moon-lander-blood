@@ -87,7 +87,11 @@ priv fn collect_sources(node: Branch, mut sources: Vec<(u64, Source)>) {
     if node.leaf is .Some(setting) {
         sources.push((node.rank, setting.source.clone()))
     }
+    let before = sources.len()
     for child in node.children { collect_sources(child, mut sources) }
+    if before == sources.len() && node.empty_table is .Some(source) {
+        sources.push((node.rank, source.clone()))
+    }
 }
 
 priv fn field_path(section: str, field: str) -> str {
