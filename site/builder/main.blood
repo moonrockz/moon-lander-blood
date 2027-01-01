@@ -48,6 +48,23 @@ priv fn icon(mut v: web.View<()>, path: str) {
 
 priv fn arrow(mut v: web.View<()>) { icon(mut v, "M4 12h16m-7-7 7 7-7 7") }
 
+priv fn theme_picker(mut v: web.View<()>) {
+    v.div(class: "theme-picker", hidden: true) { v =>
+        icon(mut v, "M3 4h18v12H3zM12 16v4m-4 0h8")
+        icon(mut v, "M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0ZM12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5")
+        icon(mut v, "M21 14A9 9 0 0 1 10 3a9 9 0 1 0 11 11Z")
+        v.el("select", id: "theme", label: "Color theme") { v =>
+            for name in ["System", "Light", "Dark"] {
+                v.el("option") { v =>
+                    v.attr("value", std.text.ascii_lower_str(name))
+                    v.text(name)
+                }
+            }
+        }
+        icon(mut v, "m6 9 6 6 6-6")
+    }
+}
+
 priv fn header(mut v: web.View<()>, current: Page) {
     v.link("#main", class: "skip") { v => v.text("Skip to content") }
     v.header { v =>
@@ -64,9 +81,12 @@ priv fn header(mut v: web.View<()>, current: Page) {
                     }
                 }
             }
-            v.link(repo(), class: "github", label: "Moon-Lander for Blood on GitHub") { v =>
-                v.text("GitHub")
-                icon(mut v, "M6 18 18 6M6 6h12v12")
+            v.div(class: "header-tools") { v =>
+                theme_picker(mut v)
+                v.link(repo(), class: "github", label: "Moon-Lander for Blood on GitHub") { v =>
+                    v.text("GitHub")
+                    icon(mut v, "M6 18 18 6M6 6h12v12")
+                }
             }
         }
     }
@@ -142,10 +162,11 @@ priv fn add_page(
     let head = web.Head {
         title, description: summary, canonical,
         icons: web.Icons { svg: mark },
-        color_scheme: "dark", theme_color: "#090e20",
+        color_scheme: "light dark",
         styles: [site.url("/style.css")],
         preload_fonts: [site.url("/space-grotesk.woff2")],
     }
+    head.more.push(web.Head.Tag.script(site.url("/theme.js"), false))
     if route == Page.Reference.route() {
         head.more.push(web.Head.Tag.script(site.url("/search.js")))
     }

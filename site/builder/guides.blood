@@ -10,7 +10,7 @@ priv fn snippet(mut v: web.View<()>, label: str, source: str) {
                 v.text("Copy")
             }
         }
-        v.pre { v => v.code { v => v.text(source) } }
+        code_block(mut v, source, if label == "Shell" { "shell" } else { "blood" })
     }
 }
 

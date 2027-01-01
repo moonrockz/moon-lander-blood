@@ -3,10 +3,16 @@
 The [builder](builder/main.blood) renders a static site with
 [Blood Web](https://github.com/anomalyco/blood-web/tree/e0bcb2ca9cf91076653179434d17bd2b7ecc718e).
 Its [workspace](workspace.blood) pins Blood 0.0.28 and its
-[lock file](package.lock) pins the web packages separately from the framework.
+[lock file](package.lock) pins the web and syntax packages separately from the framework.
 Only pages with copy buttons load the Blood Web tap runtime.
-The API index uses a local search script. Without JavaScript, the complete
-index, declarations and per-symbol links remain available.
+The [highlighter](builder/highlight.blood) uses Blood's syntax lexer at build
+time for examples, shell commands and API declarations. Copy buttons use the
+original source text.
+
+The site follows the system color scheme by default. The header selector
+saves Light, Dark or System in local storage when available. Without
+JavaScript, the site follows the system and keeps the highlighted code,
+complete API index and per-symbol links. Filtering requires JavaScript.
 
 ## Build locally
 

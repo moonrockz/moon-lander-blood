@@ -20,6 +20,8 @@ class Page(HTMLParser):
         self.index = []
         self.declarations = []
         self.in_code = False
+        self.in_theme = False
+        self.themes = []
         self.canonical = None
         self.feed(file.read_text(encoding="utf-8"))
         self.close()
@@ -35,7 +37,15 @@ class Page(HTMLParser):
             self.index.append(attrs["href"])
         if tag == "pre":
             self.in_code = True
+            self.tokens = set()
             self.declarations.append("")
+        if self.in_code and tag == "span":
+            self.tokens.add(attrs.get("class"))
+        if tag == "select" and attrs.get("id") == "theme":
+            assert attrs.get("aria-label"), "Theme selector needs an accessible name"
+            self.in_theme = True
+        if self.in_theme and tag == "option":
+            self.themes.append(attrs["value"])
         if attrs.get("rel") == "canonical":
             self.canonical = attrs["href"]
         if "data-bw-copy" in attrs:
@@ -50,7 +60,10 @@ class Page(HTMLParser):
 
     def handle_endtag(self, tag):
         if tag == "pre":
+            assert self.tokens & {"tok-keyword", "tok-command"}, f"Missing highlighting in {self.declarations[-1][:60]}"
             self.in_code = False
+        if tag == "select":
+            self.in_theme = False
 
 
 def check_reference(pages):
@@ -83,6 +96,10 @@ def main():
     assert {loc.text for loc in sitemap.findall(".//{*}loc")} == pages.keys(), "Stale sitemap"
     for url, page in pages.items():
         assert page.canonical == url, f"Incorrect canonical URL on {url}"
+        assert page.themes == ["system", "light", "dark"], f"Missing theme choices on {url}"
+        assert urlsplit(BASE + "theme.js").path in page.links, f"Missing theme script on {url}"
+        if page.copies:
+            assert page.declarations == page.copies, f"Highlighted code differs from copy text on {url}"
         for link in page.links:
             target = urljoin(url, link)
             if urlsplit(target).netloc != urlsplit(BASE).netloc or target == "https://moonrockz.github.io/":
@@ -98,7 +115,7 @@ def main():
     for name in ("hosting", "configuration", "mediator"):
         source = HERE.parent / f"examples/quickstart/{name}.blood"
         assert source.read_text() in pages[BASE + name + "/"].copies, f"Stale {name} example"
-    print(f"Verified {len(pages)} pages, {count} API symbols, links, assets and copyable examples")
+    print(f"Verified {len(pages)} pages, {count} API symbols, links, assets, themes and highlighted code")
 
 
 if __name__ == "__main__":

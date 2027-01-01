@@ -110,7 +110,7 @@ priv fn reference_page(mut v: web.View<()>, module: Module) {
                                 v.link("${repo()}/blob/main/${symbol.file}", class: "source") { v => v.text("Source ↗") }
                             }
                             v.p { v => v.text(symbol.note) }
-                            v.pre { v => v.code { v => v.text(symbol.signature) } }
+                            code_block(mut v, symbol.signature, "blood")
                         }
                     }
                 }
