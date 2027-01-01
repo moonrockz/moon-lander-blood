@@ -35,6 +35,7 @@ test "@case.j2.immediate Immediate topic middleware handles one safe report" {
             trace.with { text => text.push(report.message()) }
             .Recovered
         })
+        cleanup: .Some({ trace, _ => trace.with { text => text.push(",cleanup") } })
     }
     let trace = std.sync.Mutex.new("")
     let result = topic.publish(trace, "private-event") { ctx, id, event =>
@@ -43,7 +44,7 @@ test "@case.j2.immediate Immediate topic middleware handles one safe report" {
     }
     let text = trace.into_inner()
     assert result is .Ok
-    assert text == "1,2,3,Publish failed: 2 of 3 handlers raised an error (positions 1, 3)"
+    assert text == "1,2,3,Publish failed: 2 of 3 handlers raised an error (positions 1, 3),cleanup"
 }
 
 test "empty and successful publications skip failure middleware" {

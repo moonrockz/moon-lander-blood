@@ -9,6 +9,7 @@ pub struct Rejected { pub reason: str }
 pub struct Middleware<C, Q, R> {
     pub before: Option<fn(C, Q) -> Option<Rejected>> = .None
     pub after: Option<fn(C, Q, mut R) -> ()> = .None
+    pub cleanup: Option<fn(C, Q) -> ()> = .None
 }
 
 /// Run the first layer outermost. The inline handler retains the caller's
@@ -19,7 +20,15 @@ pub fn send<C: ?Discard, Q: ?Discard, R: std.Storable>(
     layers: [Middleware<C, Q, R>],
     handle: (C, Q) -> R from { handle } fails E,
 ) -> R fails { Rejected, E } {
+    let entered = 0u64
+    defer {
+        while entered > 0 {
+            entered = entered - 1
+            if layers[entered].cleanup is .Some(clean) { clean(context, request) }
+        }
+    }
     for step in layers {
+        entered = entered + 1
         if step.before is .Some(check) {
             if check(context, request) is .Some(rejection) { fail rejection.clone() }
         }

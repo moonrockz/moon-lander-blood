@@ -1,0 +1,147 @@
+namespace moon_lander.tasks
+
+@derive(Copy, Eq, Show)
+pub struct TimedOut { pub limit: moon_lander.configuration.TimeLimit }
+
+// A zero-duration sleep checks the active Blood scope without waiting.
+priv fn checkpoint() needs { std.tasks.Tasks } fails { std.tasks.Cancelled } {
+    std.tasks.sleep(std.time.millis(0))?
+}
+
+// Each timed delivery owns a child scope. Completion cancels only that scope
+// to wake the waiting caller. Expiry wakes blocked work, then joins it before
+// the outer middleware can run. The caller checks its own scope afterwards.
+priv fn expired(
+    token: std.tasks.CancelToken, budget: moon_lander.configuration.TimeLimit,
+) -> bool needs { std.tasks.Tasks } {
+    if token.wait_timeout(budget.milliseconds() * 1_000_000) { return false }
+    token.cancel()
+    true
+}
+
+priv fn timed_request<
+    C: ?Discard + std.Shareable, Q: ?Discard + std.Shareable, R: std.Storable + std.Portable,
+>(
+    context: C, request: Q, budget: moon_lander.configuration.TimeLimit,
+    work: (C, Q) -> R from {},
+) -> R needs { std.tasks.Tasks } fails { std.tasks.Timeout } {
+    let (value, late) = scope {
+        let token = std.tasks.scope_token()
+        let job = fork {
+            let value = work(context, request)
+            token.cancel()
+            value
+        }
+        let late = expired(token, budget)
+        (job.join_ok(), late)
+    }
+    if late { fail std.tasks.Timeout {} }
+    value
+}
+
+priv fn timed_delivery<
+    C: ?Discard + std.Shareable, N: ?Discard + std.Shareable,
+    S: std.Storable + std.Shareable, E: std.Storable + std.Portable,
+>(
+    context: C, subscriber: S, event: N, budget: moon_lander.configuration.TimeLimit,
+    deliver: (C, S, N) -> Result<(), E> from {},
+) -> Result<(), E> needs { std.tasks.Tasks } fails { std.tasks.Timeout } {
+    let (value, late) = scope {
+        let token = std.tasks.scope_token()
+        let job = fork {
+            let value = deliver(context, subscriber, event)
+            token.cancel()
+            value
+        }
+        let late = expired(token, budget)
+        (job.join_ok(), late)
+    }
+    if late { fail std.tasks.Timeout {} }
+    value
+}
+
+/// Run a request under the caller's task scope. Only a timely, successful
+/// reply enters the after hooks. Entered layers always clean up in reverse.
+pub fn send<
+    C: ?Discard + std.Shareable, Q: ?Discard + std.Shareable,
+    R: std.Storable + std.Portable, E: std.Storable + std.Portable,
+>(
+    context: C, request: Q, layers: [moon_lander.mediator.Middleware<C, Q, R>],
+    limit: Option<moon_lander.configuration.TimeLimit>,
+    handle: (C, Q) -> Result<R, E> from {},
+) -> Result<R, E> needs { std.tasks.Tasks } fails { moon_lander.mediator.Rejected, TimedOut, std.tasks.Cancelled } {
+    let entered = 0u64
+    defer {
+        while entered > 0 {
+            entered = entered - 1
+            if layers[entered].cleanup is .Some(clean) { clean(context, request) }
+        }
+    }
+    for step in layers {
+        checkpoint()?
+        entered = entered + 1
+        if step.before is .Some(check) {
+            if check(context, request) is .Some(rejection) { fail rejection.clone() }
+        }
+    }
+    checkpoint()?
+    let result = if limit is .Some(budget) {
+        timed_request(context, request, budget, handle) catch {
+            std.tasks.Timeout {} => {
+                checkpoint()?
+                fail TimedOut { limit: budget }
+            },
+        }
+    } else { handle(context, request) }
+    checkpoint()?
+    let reply = result?
+    let i = layers.len()
+    while i > 0 {
+        i = i - 1
+        if layers[i].after is .Some(transform) { transform(context, request, mut reply) }
+    }
+    .Ok(reply)
+}
+
+@derive(Copy)
+pub struct Subscription<S> {
+    pub subscriber: S
+    pub limit: Option<moon_lander.configuration.TimeLimit> = .None
+}
+
+@derive(Copy)
+pub enum DeliveryError<E> { Failed(E), TimedOut(moon_lander.configuration.TimeLimit) }
+
+/// Deliver in order. A local timeout is a report entry. Caller cancellation
+/// escapes the publication without recovery or further deliveries.
+pub fn publish<
+    C: ?Discard + std.Shareable, N: ?Discard + std.Shareable,
+    S: std.Storable + std.Shareable, E: std.Storable + std.Portable,
+>(
+    topic: moon_lander.mediator.Topic<C, N, Subscription<S>, DeliveryError<E>>,
+    context: C, event: N,
+    deliver: (C, S, N) -> Result<(), E> from {},
+) -> Result<(), moon_lander.mediator.PublishFailed<DeliveryError<E>>> needs { std.tasks.Tasks } fails { std.tasks.Cancelled } {
+    defer {
+        if topic.cleanup is .Some(clean) { clean(context, event) }
+    }
+    let results: Vec<Result<(), DeliveryError<E>>> = Vec.with_capacity(topic.subscribers.len())
+    for entry in topic.subscribers {
+        checkpoint()?
+        let subscriber = entry.subscriber
+        let outcome = if entry.limit is .Some(budget) {
+            timed_delivery(context, subscriber, event, budget, deliver) catch {
+                std.tasks.Timeout {} => {
+                    results.push(.Err(.TimedOut(budget)))
+                    continue
+                },
+            }
+        } else { deliver(context, subscriber, event) }
+        match move outcome {
+            .Ok => results.push(.Ok(())),
+            .Err(error) => results.push(.Err(.Failed(error))),
+        }
+    }
+    checkpoint()?
+    moon_lander.mediator.finish_publication(context, topic.on_failure, move results)
+}

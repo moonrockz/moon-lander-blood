@@ -40,6 +40,7 @@ test "concurrent middleware propagates every typed failure once after delivery" 
             ctx.with { trace => trace.push("done") }
             .Propagate
         })
+        cleanup: .Some({ ctx, _ => ctx.with { text => text.push(",cleanup") } })
     }
     let trace = std.sync.Mutex.new("")
     let result = provide { std.tasks.PoolTasks } {
@@ -49,7 +50,7 @@ test "concurrent middleware propagates every typed failure once after delivery" 
         }
     }
     let text = trace.into_inner()
-    assert text == "xxxdone"
+    assert text == "xxxdone,cleanup"
     let .Err(report) = result else { assert false; return }
     assert report.failures.len() == 3
     assert report.failures[0].cause == 7
