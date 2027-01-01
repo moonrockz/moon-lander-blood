@@ -16,12 +16,16 @@
   restore()
   document.addEventListener('DOMContentLoaded', () => {
     const picker = document.getElementById('theme')
-    picker.value = root.dataset.theme
-    picker.parentElement.hidden = false
-    picker.addEventListener('change', () => {
-      root.dataset.theme = picker.value
+    function selectTheme() {
+      picker.querySelector(`input[value="${root.dataset.theme}"]`).checked = true
+    }
+
+    selectTheme()
+    picker.hidden = false
+    picker.addEventListener('change', event => {
+      root.dataset.theme = event.target.value
       try {
-        localStorage.setItem(key, picker.value)
+        localStorage.setItem(key, root.dataset.theme)
       } catch {
         // The current page still follows the selection.
       }
@@ -29,7 +33,7 @@
 
     function sync() {
       restore()
-      picker.value = root.dataset.theme
+      selectTheme()
     }
 
     window.addEventListener('storage', event => {

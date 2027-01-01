@@ -50,30 +50,24 @@ nav a { padding: 24px 0 22px; border-bottom: 2px solid transparent }
 .github { gap: 5px; font-weight: 600; color: var(--ink) }
 .github .icon { width: 1em }
 .header-tools { gap: clamp(12px, 2vw, 26px) }
-.theme-picker { position: relative; color: var(--ink) }
-.theme-picker select {
-  appearance: none;
-  border-radius: 9px;
+.theme-picker:not([hidden]) {
+  display: flex;
+  padding: 3px;
   border: 1px solid var(--line);
-  color: inherit;
+  border-radius: 999px;
   background: var(--panel);
-  font: 600 .9rem "Space Grotesk", sans-serif;
-  padding: 8px 30px 8px 36px;
-  cursor: pointer;
 }
-.theme-picker select:hover { border-color: var(--pink) }
-.theme-picker .icon { position: absolute; top: 50%; transform: translateY(-50%); pointer-events: none }
-.theme-picker .icon:last-child { right: 9px; width: 15px }
-.theme-picker .icon:not(:last-child) { display: none; left: 10px; color: var(--pink) }
-[data-theme="system"] .theme-picker .icon:first-child,
-[data-theme="light"] .theme-picker .icon:nth-child(2),
-[data-theme="dark"] .theme-picker .icon:nth-child(3) { display: block }
-@media (max-width: 440px) {
-  .theme-picker select { width: 44px; padding-inline: 0; color: transparent }
-  .theme-picker option { color: var(--ink) }
-  .theme-picker .icon:not(:last-child) { left: 7px }
-  .theme-picker .icon:last-child { right: 3px; width: 13px }
-  .github .icon { display: none }
+.theme-picker label { position: relative; display: flex }
+.theme-picker input {
+  position: absolute; inset: 0; margin: 0;
+  width: 100%; height: 100%; opacity: 0; cursor: pointer;
+}
+.theme-picker .icon { width: 34px; height: 34px; padding: 8px; border-radius: 50% }
+.theme-picker input:hover + .icon { background: var(--active); color: var(--ink) }
+.theme-picker input:checked + .icon { background: var(--pink); color: light-dark(white, #160b1a) }
+.theme-picker input:focus-visible + .icon { outline: 2px solid var(--gold); outline-offset: 1px }
+@media (forced-colors: active) {
+  .theme-picker input:checked + .icon { border: 2px solid Highlight }
 }
 .sky {
   position: relative;
@@ -219,11 +213,17 @@ pre { padding: 22px; white-space: pre-wrap; overflow: auto; font-size: .9rem; li
   .section-title a { font-size: .84rem }
   .card { padding: 20px }
 }
-@media (max-width: 370px) {
-  .button { padding-inline: 10px; font-size: .83rem }
-  .brand { font-size: 1rem; gap: .3em }
-  .brand::before { width: 28px }
+@media (max-width: 460px) {
+  .github .icon { display: none }
   .header-tools { gap: 8px }
+  .brand { display: grid; grid-template-columns: auto 1fr; gap: 0 6px; font-size: 1rem; line-height: 1.1 }
+  .brand::before { grid-row: span 2; width: 30px }
+  .edition { font-size: .85rem }
+}
+@media (max-width: 370px) {
+  .brand { font-size: .94rem }
+  .theme-picker .icon { width: 30px; height: 30px; padding: 6px }
+  .button { padding-inline: 10px; font-size: .83rem }
   .section-title a { gap: 2px }
 }
 

@@ -48,20 +48,23 @@ priv fn icon(mut v: web.View<()>, path: str) {
 
 priv fn arrow(mut v: web.View<()>) { icon(mut v, "M4 12h16m-7-7 7 7-7 7") }
 
-priv fn theme_picker(mut v: web.View<()>) {
-    v.div(class: "theme-picker", hidden: true) { v =>
-        icon(mut v, "M3 4h18v12H3zM12 16v4m-4 0h8")
-        icon(mut v, "M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0ZM12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5")
-        icon(mut v, "M21 14A9 9 0 0 1 10 3a9 9 0 1 0 11 11Z")
-        v.el("select", id: "theme", label: "Color theme") { v =>
-            for name in ["System", "Light", "Dark"] {
-                v.el("option") { v =>
-                    v.attr("value", std.text.ascii_lower_str(name))
-                    v.text(name)
-                }
-            }
+priv fn theme_choice(mut v: web.View<()>, name: str, path: str) {
+    v.el("label") { v =>
+        v.attr("title", name)
+        v.el("input", label: name) { v =>
+            v.attr("type", "radio")
+            v.attr("name", "theme")
+            v.attr("value", std.text.ascii_lower_str(name))
         }
-        icon(mut v, "m6 9 6 6 6-6")
+        icon(mut v, path)
+    }
+}
+
+priv fn theme_picker(mut v: web.View<()>) {
+    v.div(id: "theme", class: "theme-picker", role: "radiogroup", label: "Color theme", hidden: true) { v =>
+        theme_choice(mut v, "Light", "M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0ZM12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5")
+        theme_choice(mut v, "Dark", "M21 14A9 9 0 0 1 10 3a9 9 0 1 0 11 11Z")
+        theme_choice(mut v, "System", "M3 4h18v12H3zM12 16v4m-4 0h8")
     }
 }
 

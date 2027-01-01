@@ -9,8 +9,8 @@ The [highlighter](builder/highlight.blood) uses Blood's syntax lexer at build
 time for examples, shell commands and API declarations. Copy buttons use the
 original source text.
 
-The site follows the system color scheme by default. The header selector
-saves Light, Dark or System in local storage when available. Without
+The site follows the system color scheme by default. The three-way toggle
+in the header saves Light, Dark or System in local storage when available. Without
 JavaScript, the site follows the system and keeps the highlighted code,
 complete API index and per-symbol links. Filtering requires JavaScript.
 
