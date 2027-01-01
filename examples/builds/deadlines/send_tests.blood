@@ -1,0 +1,14 @@
+namespace builds.deadlines
+
+test "a build lookup returns before its deadline" {
+    let budget = moon_lander.configuration.TimeLimit.parse("2s")?
+    provide { std.tasks.PoolTasks } {
+        let reply: Result<str, str> = moon_lander.tasks.send(
+            "release", "lander", [], .Some(budget),
+        ) { profile, project =>
+            if project.is_empty() { return .Err("missing project") }
+            .Ok("$project ($profile)")
+        }?
+        assert reply == .Ok("lander (release)")
+    }
+}

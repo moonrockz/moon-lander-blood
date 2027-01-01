@@ -1,0 +1,9 @@
+namespace builds.deadlines
+
+test "an audit timeout still allows the report to print" {
+    provide { std.sys.Stdio.Capture } {
+        assert main() == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "Built lander\n"
+        assert std.sys.Stdio.Capture.stderr_text()? == "Subscriber 1 timed out after 50ms\n"
+    }
+}

@@ -1,4 +1,4 @@
-# Moon-Lander 0.7.0 coverage on Blood 0.0.30
+# Moon-Lander 0.8.0 coverage on Blood 0.0.30
 
 ## Verify the binding
 
@@ -32,6 +32,7 @@ Gherkin steps or establish parity with another language.
 | [Mediator](../pkg/moon_lander/mediator/mediator_tests.blood) | `@case.j2.reply`, `@case.j2.reject` and `@case.j2.nested` in `messaging.feature` |
 | [Ordered publication](../pkg/moon_lander/mediator/publication_tests.blood) | `@case.j2.publish` and `@case.j2.immediate` in `messaging.feature` |
 | [Concurrent publication](../pkg/moon_lander.tasks/publication_tests.blood) | `@case.j2.concurrent` in `messaging.feature` |
+| [Deadlines and cancellation](../pkg/moon_lander.tasks/exits_tests.blood) | `@case.j2.local-limit`, `@case.j2.call-limit`, `@case.j2.cancel-send` and `@case.j2.cancel-publish` in `messaging.feature` |
 | [Diagnostics](../pkg/moon_lander/diagnostics/diagnostics_tests.blood) | `@case.diagnostics.namespace` and `@case.diagnostics.invalid` in `observability.feature` |
 | [Logging](../pkg/moon_lander/logging/logging_tests.blood) | `@case.logging.context` and `@case.logging.template` in `observability.feature` |
 
@@ -51,9 +52,15 @@ The concurrent suite test uses two latches to require overlap between the
 first and third subscribers. A timeout guards against a stalled test.
 The assertions compare delivery and error positions independently of timing.
 
+The exit tests block a handler with a cancellation-aware sleep. A latch
+confirms entry before the caller cancels its scope. Tests check the original
+50 ms budget, cleanup traces and whether the next subscriber ran. CI also
+installs the optional package into a standalone [builds app](../examples/builds)
+and runs its [deadline examples](../examples/builds/deadlines).
+
 ## Gaps
 
-The binding covers 47 of 58 shared cases. The synchronous host accepts
+The binding covers 51 of 58 shared cases. The synchronous host accepts
 ASCII service identifiers, using a letter first and letters, digits,
 underscores, hyphens and dots thereafter. It rejects trailing dots, reserved
 device names and names over 128 bytes. Unicode service names, process
@@ -69,17 +76,20 @@ up to 128 segments.
 Derived binding supports non-generic records with named scalar fields.
 Applications supply validation rules and decoders for additional types.
 Decoding reports the first invalid field. Validation collects all failed rules.
-Time limits parse to whole milliseconds. The host does not enforce them.
+Time limits parse to whole milliseconds. The tasks package enforces handler
+and ordered subscriber limits. The host has no shutdown deadline.
 
 Diagnostics cover checked codes, messages and field locations. Suppression
 rules and bounded collections remain open. Loggers filter by minimum level
 and call synchronous application sinks. Category override rules, asynchronous
 delivery and file rotation remain outside this version.
 
-Concurrent publication uses one scoped task per subscriber with the native
-Blood pool. The application supplies the scheduler. WebAssembly execution,
-bounded fan-out and interruption of blocked subscribers remain unverified.
-The other 11 cases cover deadlines, cancellation, actors and eventing.
+The application provides the native Blood pool. Deadline expiry requests
+cooperative cancellation and joins the worker. Non-interruptible calls can
+delay cleanup. WebAssembly execution and inline schedulers are unverified.
+Concurrent publication uses one scoped task per subscriber. Local deadlines
+and cancellation that bypasses aggregation apply to ordered `tasks.publish`.
+The seven remaining cases cover actors, scheduling and eventing.
 The impact fixture covers direct dependency labels
 only. RDF and graph traversal belong to the consuming product.
 
@@ -87,5 +97,5 @@ only. RDF and graph traversal belong to the consuming product.
 
 1. Exercise a real Mission Control adapter in its own repository.
 2. Qualify runtime-specific hosting capabilities against further suite examples.
-3. Cover subscriber and call deadlines, caller cancellation and cleanup
-   with the remaining mediator exit scenarios.
+3. Cover actor state, lifecycle identity, gathering, capped schedules and
+   round-robin workers under ML-3a.

@@ -9,6 +9,9 @@ pub fn publish_concurrent<
     topic: moon_lander.mediator.Topic<C, N, S, E>, context: C, event: N,
     deliver: (C, S, N) -> Result<(), E> from {},
 ) -> Result<(), moon_lander.mediator.PublishFailed<E>> needs { std.tasks.Tasks } {
+    defer {
+        if topic.cleanup is .Some(clean) { clean(context, event) }
+    }
     let results = dispatch(topic.subscribers.view_of(), context, event, deliver)
     moon_lander.mediator.finish_publication(context, topic.on_failure, move results)
 }

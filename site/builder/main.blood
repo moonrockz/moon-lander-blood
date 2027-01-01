@@ -39,7 +39,7 @@ priv fn description(page: Page) -> str {
         .Mediator => "Send a request to one handler or publish a notification to subscribers in order.",
         .Diagnostics => "Match checked codes and trace configuration failures to the fields and sources involved.",
         .Logging => "Capture typed values, render templates and send structured events to your own sink.",
-        .Tasks => "Run subscribers concurrently with Blood’s task scheduler and collect failures in registration order.",
+        .Tasks => "Set handler deadlines, cancel ordered work or publish concurrently with Blood’s task scheduler.",
         .Coverage => "See which portable Moon-Lander scenarios the Blood binding passes and which capabilities are still missing.",
     }
 }
@@ -127,7 +127,7 @@ priv fn overview(mut v: web.View<()>) {
     v.section(class: "sky") { v =>
         v.div(class: "wrap hero") { v =>
             v.div(class: "intro") { v =>
-                v.cls_text("p", "eyebrow", "Moonrockz  /  v0.7.0")
+                v.cls_text("p", "eyebrow", "Moonrockz  /  v0.8.0")
                 v.h1 { v =>
                     v.text("Moon-Lander ")
                     v.cls_text("span", "accent", "for Blood")
@@ -204,7 +204,7 @@ priv fn build() -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails
             match page {
                 .Overview => overview(mut v),
                 .Reference => reference_index(mut v, modules),
-                _ => guide(mut v, page, ""),
+                _ => guide(mut v, page, "", ""),
             }
         }
     }
@@ -213,8 +213,11 @@ priv fn build() -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails
         let name = std.text.ascii_lower_str(page_name(page))
         let path = if page == .Tasks { "builds/main.blood" } else { "quickstart/$name.blood" }
         let example = std.sys.Fs.read_text("../examples/$path")?
+        let timed = if page == .Tasks {
+            std.sys.Fs.read_text("../examples/builds/deadlines/send_tests.blood")?
+        } else { "" }
         add_page(mut site, page.route(), page_name(page), description(page), page) { v =>
-            guide(mut v, page, example)
+            guide(mut v, page, example, timed)
         }
         add_page(mut site, "/api${page.route()}", "${module_name(page)} · API reference", description(page), .Reference) { v =>
             reference_page(mut v, mod)

@@ -91,11 +91,11 @@ priv fn topics(page: Page) -> Vec<Topic> {
         .Mediator => [
             Topic { title: "Dispatch a request", entries: [
                 ("send", "Pass a context, a request, an ordered list of layers and an inline handler. The handler runs once on acceptance and retains the caller’s effects. Its failures propagate unchanged."),
-                ("Middleware", "Before hooks run in list order. After hooks edit a successful reply in reverse order. Both are optional and noncapturing. Pass per-call data through the context."),
+                ("Middleware", "Before hooks run in list order. After hooks edit a successful reply in reverse order. Cleanup runs once per entered layer in reverse order on every exit, including rejection. All hooks are optional and noncapturing."),
                 ("Rejected", "Return a reason from a before hook to stop all later checks and skip the handler. Neither rejection nor handler failure runs after hooks."),
             ] },
             Topic { title: "Publish a notification", entries: [
-                ("Topic", "Declare the context, notification, subscriber and error types. Register subscribers in order. Optional on_failure middleware receives the context and one complete failure report."),
+                ("Topic", "Declare the context, notification, subscriber and error types. Register subscribers in order. Optional on_failure middleware receives the context and one complete failure report. Optional cleanup runs once at the end of the publication."),
                 ("Topic.publish", "Visit every subscriber in order. Return Ok or Err from each delivery. An empty topic succeeds. The inline callback can use the caller’s services."),
                 ("Recovery", "Return Recovered to accept a failed publication or Propagate to pass all failures to the caller."),
             ] },
@@ -107,6 +107,15 @@ priv fn topics(page: Page) -> Vec<Topic> {
             ] },
         ],
         .Tasks => [
+            Topic { title: "Bound a request", entries: [
+                ("send", "Supply the context, request, mediator layers and an optional handler time limit. A timely handler returns its Result. Rejection, deadline expiry and caller cancellation escape as distinct Blood failures. Only successful replies reach after hooks."),
+                ("TimedOut", "The request exceeded its budget. Inspect limit for the original TimeLimit. The worker has joined before this failure escapes."),
+            ] },
+            Topic { title: "Bound individual subscribers", entries: [
+                ("Subscription", "Pair a subscriber with an optional TimeLimit. The default is no local deadline."),
+                ("publish", "Visit subscriptions in order. Collect local failures and continue delivery. Caller cancellation stops the sequence, skips recovery and escapes as std.tasks.Cancelled."),
+                ("DeliveryError", "Match Failed for a handler error or TimedOut for the original local limit. The surrounding DeliveryFailure carries the one-based position."),
+            ] },
             Topic { title: "Publish concurrently", entries: [
                 ("publish_concurrent", "Provide std.tasks.PoolTasks in the application. Each registered subscriber runs in a scoped task. Deliveries share context and the notification. All tasks join before middleware runs and failures keep registration order."),
             ] },

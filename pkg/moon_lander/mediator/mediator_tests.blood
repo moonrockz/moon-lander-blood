@@ -106,3 +106,19 @@ test "an empty pipeline passes a typed request straight through" {
     let steps: Vec<Middleware<u64, u64, u64>> = []
     assert send(40u64, 2u64, steps) { base, delta => base + delta }? == 42
 }
+
+test "rejection cleans up only entered layers, innermost first" {
+    let trace = Trace { color: "red", events: std.sync.Mutex.new("") }
+    defer finish(move trace)
+    let outer: Middleware<Trace, (), ()> = .{
+        cleanup: .Some({ ctx, _ => ctx.record("outer") })
+    }
+    let stop: Middleware<Trace, (), ()> = .{
+        before: .Some({ _, _ => .Some(Rejected { reason: "stop" }) })
+        after: .Some({ ctx, _, _ => ctx.record("success") })
+        cleanup: .Some({ ctx, _ => ctx.record("stop") })
+    }
+    let result = try send(trace, (), [outer, stop, outer]) { ctx, _ => ctx.record("handler") }
+    assert result is .Err
+    assert trace.events.with { text => text.clone() } == "red:stop,red:outer"
+}

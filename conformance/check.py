@@ -39,7 +39,8 @@ def expected_tests(suite):
     kit = suite / "conformance/kit"
     required = set((kit / "required.txt").read_text().splitlines())
     supported = dict.fromkeys(MESSAGING, "mediator")
-    supported["@case.j2.concurrent"] = "tasks"
+    for case in ("concurrent", "local-limit", "call-limit", "cancel-send", "cancel-publish"):
+        supported[f"@case.j2.{case}"] = "tasks"
     for prefix, capability in COMPLETE.items():
         tags = {tag for tag in required if tag.startswith(prefix)}
         if not tags:

@@ -1,0 +1,50 @@
+namespace builds.deadlines
+
+@derive(Copy)
+priv enum Target { Audit, Report }
+
+priv fn demo() -> u8 needs { std.tasks.Tasks, std.sys.Stdio } {
+    let limit = moon_lander.configuration.TimeLimit.parse("50ms") catch {
+        error => { std.sys.Stdio.eprintln("Invalid limit: $error"); return 1 },
+    }
+    let topic: moon_lander.mediator.Topic<
+        (), str, moon_lander.tasks.Subscription<Target>, moon_lander.tasks.DeliveryError<str>,
+    > = .{
+        subscribers: [
+            .{ subscriber: .Audit, limit: .Some(limit) },
+            .{ subscriber: .Report },
+        ]
+    }
+    let result = moon_lander.tasks.publish(topic, (), "lander") { _, target, project =>
+        match target {
+            .Audit => {
+                // Simulate a slow, cancellation-aware external service.
+                std.tasks.sleep(std.time.seconds(3)) catch {
+                    std.tasks.Cancelled {} => return .Err("interrupted"),
+                }
+            },
+            .Report => std.sys.Stdio.write_out("Built $project\n") catch {
+                _ => return .Err("write failed"),
+            },
+        }
+        .Ok(())
+    } catch {
+        std.tasks.Cancelled {} => { std.sys.Stdio.eprintln("Build cancelled"); return 1 },
+    }
+    if result is .Err(report) {
+        // Only a timeout of the optional audit subscriber is recoverable.
+        if report.failures.len() == 1 && report.failures[0].position == 1 {
+            if report.failures[0].cause is .TimedOut(budget) {
+                std.sys.Stdio.eprintln("Subscriber 1 timed out after ${budget.canonical()}")
+                return 0
+            }
+        }
+        std.sys.Stdio.eprintln(report.message())
+        return 1
+    }
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    provide { std.tasks.PoolTasks } { demo() }
+}

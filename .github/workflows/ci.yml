@@ -108,6 +108,7 @@ jobs:
           rev="$(git rev-parse HEAD)"
           consumer="$(mktemp -d)"
           cp examples/builds/{main,main_tests}.blood "$consumer/"
+          cp -R examples/builds/deadlines "$consumer/"
           cd "$consumer"
           printf '%s\n' 'Package { name: "builds", caps: [.Scheduler, .Stdio] }' > package.blood
           # Allow the fetched tasks package to resolve its sibling from this local Git checkout.

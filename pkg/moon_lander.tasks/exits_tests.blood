@@ -1,0 +1,201 @@
+namespace moon_lander.tasks
+
+priv struct Probe {
+    priv entered: std.sync.Latch
+    priv events: std.sync.Mutex<str>
+}
+
+priv fn probe() -> Probe {
+    Probe { entered: std.sync.Latch.new(1), events: std.sync.Mutex.new("") }
+}
+
+priv fn record(p: Probe, event: str) {
+    p.events.with { trace =>
+        if !trace.is_empty() { trace.push(",") }
+        trace.push(event)
+    }
+}
+
+priv fn finish(move p: Probe) -> str { p.events.into_inner() }
+
+priv fn block(p: Probe) -> Result<(), str> needs { std.tasks.Tasks } {
+    record(p, "entered")
+    defer record(p, "stopped")
+    p.entered.count_down()
+    std.tasks.sleep(std.time.seconds(5)) catch {
+        std.tasks.Cancelled {} => return .Err("interrupted"),
+    }
+    record(p, "unexpected completion")
+    .Ok(())
+}
+
+priv fn policy() -> moon_lander.mediator.Middleware<Probe, (), ()> {
+    .{
+        after: .Some({ p, _, _ => record(p, "success") })
+        cleanup: .Some({ p, _ => record(p, "finally") })
+    }
+}
+
+test "@case.j2.call-limit A send deadline stops the handler before cleanup" {
+    let limit = moon_lander.configuration.TimeLimit.parse("50ms")?
+    let p = probe()
+    provide { std.tasks.PoolTasks } {
+        let expired = try {
+            let _ = send(p, (), [policy()], .Some(limit)) { ctx, _ => block(ctx) }?
+            false
+        } catch {
+            TimedOut { limit: actual } => actual == limit,
+            std.tasks.Cancelled {} | moon_lander.mediator.Rejected { .. } => false,
+        }
+        assert expired
+    }
+    assert finish(move p) == "entered,stopped,finally"
+}
+
+test "@case.j2.local-limit A subscriber deadline leaves the next subscriber eligible" {
+    let limit = moon_lander.configuration.TimeLimit.parse("50ms")?
+    let topic: moon_lander.mediator.Topic<Probe, (), Subscription<u64>, DeliveryError<str>> = .{
+        subscribers: [.{ subscriber: 1, limit: .Some(limit) }, .{ subscriber: 2 }]
+    }
+    let p = probe()
+    let result = provide { std.tasks.PoolTasks } {
+        try publish(topic, p, ()) { ctx, id, _ =>
+            record(ctx, "$id")
+            if id == 1 { return block(ctx) }
+            .Ok(())
+        }
+    }
+    assert finish(move p) == "1,entered,stopped,2"
+    let .Ok(.Err(report)) = result else { assert false; return }
+    assert report.handlers == 2
+    assert report.failures.len() == 1
+    assert report.failures[0].position == 1
+    let .TimedOut(actual) = report.failures[0].cause else { assert false; return }
+    assert actual == limit
+}
+
+priv fn cancel_send(p: Probe, limit: Option<moon_lander.configuration.TimeLimit>) -> bool needs { std.tasks.Tasks } {
+    try {
+        let _ = send(p, (), [policy()], limit) { ctx, _ => block(ctx) }?
+        false
+    } catch {
+        std.tasks.Cancelled {} => true,
+        TimedOut { .. } | moon_lander.mediator.Rejected { .. } => false,
+    }
+}
+
+test "@case.j2.cancel-send Caller cancellation stops a blocked request" {
+    let p = probe()
+    provide { std.tasks.PoolTasks } {
+        scope {
+            let job = fork { cancel_send(p, .None) }
+            let started = p.entered.wait_timeout(std.time.seconds(2))
+            std.tasks.scope_token().cancel()
+            let cancelled = job.join_ok()
+            assert started && cancelled
+        }
+    }
+    assert finish(move p) == "entered,stopped,finally"
+}
+
+priv fn cancel_publish(p: Probe) -> bool needs { std.tasks.Tasks } {
+    let topic: moon_lander.mediator.Topic<Probe, (), Subscription<u64>, DeliveryError<str>> = .{
+        subscribers: [.{ subscriber: 1 }, .{ subscriber: 2 }, .{ subscriber: 3 }]
+        on_failure: .Some({ ctx, _ => record(ctx, "recovered"); .Recovered })
+        cleanup: .Some({ ctx, _ => record(ctx, "finally") })
+    }
+    let result = try publish(topic, p, ()) { ctx, id, _ =>
+        if id == 1 { record(ctx, "failed"); return .Err("first") }
+        if id == 2 { return block(ctx) }
+        record(ctx, "third")
+        .Ok(())
+    }
+    result is .Err(std.tasks.Cancelled {})
+}
+
+test "@case.j2.cancel-publish Cancellation takes precedence over a prior failure" {
+    let p = probe()
+    provide { std.tasks.PoolTasks } {
+        scope {
+            let job = fork { cancel_publish(p) }
+            let started = p.entered.wait_timeout(std.time.seconds(2))
+            std.tasks.scope_token().cancel()
+            let cancelled = job.join_ok()
+            assert started && cancelled
+        }
+    }
+    assert finish(move p) == "failed,entered,stopped,finally"
+}
+
+test "a timely reply is transformed before cleanup and a handler error is preserved" {
+    let budget = moon_lander.configuration.TimeLimit.parse("2s")?
+    let outer: moon_lander.mediator.Middleware<Probe, str, str> = .{
+        after: .Some({ p, _, reply => record(p, "after"); reply.push("!") })
+        cleanup: .Some({ p, _ => record(p, "outer") })
+    }
+    let inner: moon_lander.mediator.Middleware<Probe, str, str> = .{
+        cleanup: .Some({ p, _ => record(p, "inner") })
+    }
+    let p = probe()
+    defer { let _ = finish(move p) }
+    provide { std.tasks.PoolTasks } {
+        let answer: Result<str, str> = send(p, "Ada", [outer, inner], .Some(budget)) {
+            _, name => .Ok("Hello $name")
+        }?
+        assert answer == .Ok("Hello Ada!")
+        let failed: Result<str, str> = send(p, "Ada", [outer, inner], .Some(budget)) {
+            _, name => .Err("unknown $name")
+        }?
+        assert failed == .Err("unknown Ada")
+    }
+    assert p.events.with { text => text.clone() } == "after,inner,outer,inner,outer"
+}
+
+test "a cancelled caller cannot enter a new handler or start a subscriber" {
+    let p = probe()
+    provide { std.tasks.PoolTasks } {
+        scope {
+            std.tasks.scope_token().cancel()
+            assert cancel_send(p, .None)
+            assert cancel_publish(p)
+        }
+    }
+    assert finish(move p) == "finally"
+}
+
+test "parent cancellation wins over a longer request deadline" {
+    let budget = moon_lander.configuration.TimeLimit.parse("3s")?
+    let p = probe()
+    provide { std.tasks.PoolTasks } {
+        scope {
+            let job = fork { cancel_send(p, .Some(budget)) }
+            let started = p.entered.wait_timeout(std.time.seconds(2))
+            std.tasks.scope_token().cancel()
+            let cancelled = job.join_ok()
+            assert started && cancelled
+        }
+    }
+    assert finish(move p) == "entered,stopped,finally"
+}
+
+test "a local error stays typed and recovery precedes topic cleanup" {
+    let limit = moon_lander.configuration.TimeLimit.parse("1s")?
+    let topic: moon_lander.mediator.Topic<Probe, str, Subscription<str>, DeliveryError<str>> = .{
+        subscribers: [.{ subscriber: "audit", limit: .Some(limit) }, .{ subscriber: "report" }]
+        on_failure: .Some({ ctx, report =>
+            if report.failures[0].cause is .Failed(reason) { record(ctx, reason) }
+            .Recovered
+        })
+        cleanup: .Some({ ctx, _ => record(ctx, "finally") })
+    }
+    let p = probe()
+    provide { std.tasks.PoolTasks } {
+        let result = try publish(topic, p, "build") { ctx, subscriber, event =>
+            record(ctx, "$event $subscriber")
+            if subscriber == "audit" { return .Err("offline") }
+            .Ok(())
+        }
+        assert result is .Ok(.Ok)
+    }
+    assert finish(move p) == "build audit,build report,offline,finally"
+}

@@ -25,6 +25,7 @@ pub enum Recovery { Propagate, Recovered }
 pub struct Topic<C, N, S, E> {
     pub subscribers: Vec<S>
     pub on_failure: Option<fn(C, PublishFailed<E>) -> Recovery> = .None
+    pub cleanup: Option<fn(C, N) -> ()> = .None
 }
 
 /// Aggregate one result per attempted delivery, in registration order.
@@ -54,6 +55,9 @@ pub fn Topic.publish<C: ?Discard, N: ?Discard, S: std.Storable, E: std.Storable>
     topic: Topic<C, N, S, E>, context: C, event: N,
     deliver: (C, S, N) -> Result<(), E> from { deliver },
 ) -> Result<(), PublishFailed<E>> {
+    defer {
+        if topic.cleanup is .Some(clean) { clean(context, event) }
+    }
     let results: Vec<Result<(), E>> = Vec.with_capacity(topic.subscribers.len())
     for subscriber in topic.subscribers {
         results.push(deliver(context, subscriber, event))
