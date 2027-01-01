@@ -1,6 +1,6 @@
 # Moon-Lander for Blood
 
-`moon_lander` 0.7.0 provides an application host, typed configuration,
+`moon_lander` 0.8.0 provides an application host, typed configuration,
 request dispatch, notification publication, diagnostics and structured logging.
 The [Moon-Lander Suite](https://github.com/moonrockz/moon-lander-suite)
 owns the hosting model in `kb/hosting.md`, the portable requirements in
@@ -21,7 +21,7 @@ to run the site locally.
 
 Install the core package at `pkg/moon_lander` for hosting, configuration,
 requests, ordered publication, diagnostics and logging. Add the optional
-`pkg/moon_lander.tasks` package for concurrent publication.
+`pkg/moon_lander.tasks` package for deadlines, cancellation and concurrent publication.
 
 | Namespace | Start here | Example |
 | --- | --- | --- |
@@ -30,7 +30,7 @@ requests, ordered publication, diagnostics and logging. Add the optional
 | [`moon_lander.mediator`](pkg/moon_lander/mediator) | `send`, `Middleware`, `Topic.publish` | [Send a request or publish a notification](examples/quickstart/mediator.blood) |
 | [`moon_lander.diagnostics`](pkg/moon_lander/diagnostics) | `Code.parse`, `from_config`, `from_binding` | [Match a configuration failure](examples/quickstart/diagnostics.blood) |
 | [`moon_lander.logging`](pkg/moon_lander/logging) | `Logger.write`, `Logger.report`, `Event.all_properties` | [Capture a build event](examples/quickstart/logging.blood) |
-| [`moon_lander.tasks`](pkg/moon_lander.tasks) | `publish_concurrent` | [Notify reporting, audit and metrics subscribers](examples/builds/main.blood) |
+| [`moon_lander.tasks`](pkg/moon_lander.tasks) | `send`, `publish`, `publish_concurrent` | [Limit one subscriber](examples/builds/deadlines/main.blood) or [notify all concurrently](examples/builds/main.blood) |
 
 Use `blood map 'moon_lander.*' --sig` from the workspace to browse the API.
 Narrow the pattern to a namespace such as `'moon_lander.configuration.*'`.
@@ -272,6 +272,17 @@ The app defines a shareable Blood service called `Audit`.
 provides `Audit.Offline` instead and verifies that reporting and metrics still
 complete. The command exits with code 1 and identifies position 2.
 
+### Limit one subscriber
+
+```sh
+blood_local run builds.deadlines.main
+```
+
+The [deadline example](examples/builds/deadlines/main.blood) gives audit a
+50 ms limit. Its simulated delay is interrupted. Reporting still prints
+`Built lander` on standard output. The app treats the optional audit timeout
+as recoverable and prints `Subscriber 1 timed out after 50ms` on standard error.
+
 ### Compare direct dependents
 
 ```sh
@@ -336,7 +347,7 @@ cd "$consumer"
 cat > package.blood <<'BLOOD'
 Package {
     name: "shipping"
-    version: "0.7.0"
+    version: "0.8.0"
     toolchain: "0.0.30"
     caps: []
 }
@@ -384,6 +395,8 @@ Run `blood_local --frozen check` and `blood_local --frozen test` there, then `cd
   policy failures so the caller can distinguish them from handler errors.
 - On success, `after` functions can mutate the owned reply in reverse order.
   They do not run on failure or rejection.
+- Optional `cleanup` hooks run once per entered layer, innermost first, after
+  any success hooks. A rejecting layer counts as entered. Later layers do not.
 
 ## Publish a notification in Blood
 
@@ -403,6 +416,37 @@ uses strings to identify subscribers. The hosted example uses an enum.
 - Optional `on_failure` middleware runs once on the publisher after all
   deliveries. It receives the context and complete report. Return `.Recovered`
   for success or `.Propagate` to return the report unchanged.
+- The topic's optional `cleanup` hook runs once after publication, including
+  on recovery or cancellation.
+
+## Bound a request or an ordered publication
+
+The optional tasks package uses Blood's native task scopes. The core package
+still works without a scheduler. Choose the entry point by the behavior you need.
+
+| Entry point | Budget | Outcome |
+| --- | --- | --- |
+| [`moon_lander.tasks.send`](examples/builds/deadlines/send_tests.blood) | Pass `.Some(limit)` or `.None` for the handler | Return the handler's `Result`. Rejection, `TimedOut` and `std.tasks.Cancelled` are separate Blood failures. |
+| [`moon_lander.tasks.publish`](examples/builds/deadlines/main.blood) | Each `Subscription<S>` has an optional limit | Keep a local timeout at its one-based position and continue. `DeliveryError.Failed` retains the original application error. |
+| [`moon_lander.tasks.publish_concurrent`](examples/builds/main.blood) | No local limits | Start subscribers concurrently and collect all results in registration order. |
+
+For ordered publication use `Topic<C, N, Subscription<S>, DeliveryError<E>>`.
+The delivery function receives the context, subscriber and notification and
+returns `Result<(), E>`. Both `TimedOut.limit` on a send and
+`DeliveryError.TimedOut(limit)` on a publication preserve the configured
+`TimeLimit`.
+
+Cancel the enclosing scope to stop a task-aware send or ordered publication.
+The caller sees `std.tasks.Cancelled` even if an earlier subscriber failed.
+Pending subscribers, success hooks and report recovery are skipped.
+The [exit tests](pkg/moon_lander.tasks/exits_tests.blood) coordinate cancellation
+with handler entry and check cleanup order.
+
+Cancellation is cooperative. Use cancellation-aware operations such as
+`std.tasks.sleep` and check for cancellation during CPU work. The caller
+joins active work before cleanup. A worker that ignores cancellation can
+delay return beyond the budget. The limit covers the handler, excluding
+policy checks and cleanup.
 
 ### Install the optional scheduler
 

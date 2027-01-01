@@ -115,6 +115,8 @@ def main():
         example = "builds/main.blood" if name == "tasks" else f"quickstart/{name}.blood"
         source = HERE.parent / "examples" / example
         assert source.read_text() in pages[BASE + name + "/"].copies, f"Stale {name} example"
+    timed = HERE.parent / "examples/builds/deadlines/send_tests.blood"
+    assert timed.read_text() in pages[BASE + "tasks/"].copies, "Stale send example"
     print(f"Verified {len(pages)} pages, {count} API symbols, links, assets, themes and highlighted code")
 
 
