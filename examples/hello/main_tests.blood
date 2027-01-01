@@ -29,3 +29,19 @@ test "an array cannot become a greeting" {
         assert std.sys.Stdio.Capture.stderr_text()? == "Expected text at greeting.name from HELLO_GREETING__NAME\n"
     }
 }
+
+test "a blank name fails validation before the command runs" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.Test.set("HELLO_GREETING__NAME", " ")
+        assert cli() == 2
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert std.sys.Stdio.Capture.stderr_text()? == "Name cannot be blank (greeting.name from HELLO_GREETING__NAME)\n"
+    }
+}
+
+test "absent settings keep the greeting record default" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        assert cli() == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "Hello, world! (from defaults)\n"
+    }
+}
