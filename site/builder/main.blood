@@ -4,10 +4,10 @@ priv fn base() -> str { "/moon-lander-blood" }
 priv fn repo() -> str { "https://github.com/moonrockz/moon-lander-blood" }
 
 @derive(Copy, Eq)
-priv enum Page { Overview, Quickstart, Reference, Hosting, Configuration, Mediator, Coverage }
+priv enum Page { Overview, Quickstart, Reference, Hosting, Configuration, Mediator, Diagnostics, Logging, Coverage }
 
 priv fn navigation() -> Vec<Page> { [Page.Overview, .Quickstart, .Reference, .Coverage] }
-priv fn capabilities() -> Vec<Page> { [Page.Hosting, .Configuration, .Mediator] }
+priv fn capabilities() -> Vec<Page> { [Page.Hosting, .Configuration, .Mediator, .Diagnostics, .Logging] }
 
 priv fn module_name(page: Page) -> str { "moon_lander.${std.text.ascii_lower_str(page_name(page))}" }
 priv fn guide_url(page: Page) -> str { "${base()}${page.route()}" }
@@ -16,25 +16,29 @@ priv fn api_url(page: Page) -> str { "${base()}/api${page.route()}" }
 priv fn Page.route(page: Page) -> str {
     match page {
         .Overview => "/", .Quickstart => "/quickstart/", .Reference => "/api/",
-        .Hosting => "/hosting/", .Configuration => "/configuration/", .Mediator => "/mediator/", .Coverage => "/coverage/",
+        .Hosting => "/hosting/", .Configuration => "/configuration/", .Mediator => "/mediator/",
+        .Diagnostics => "/diagnostics/", .Logging => "/logging/", .Coverage => "/coverage/",
     }
 }
 
 priv fn page_name(page: Page) -> str {
     match page {
         .Overview => "Overview", .Quickstart => "Quickstart", .Reference => "API reference",
-        .Hosting => "Hosting", .Configuration => "Configuration", .Mediator => "Mediator", .Coverage => "Coverage",
+        .Hosting => "Hosting", .Configuration => "Configuration", .Mediator => "Mediator",
+        .Diagnostics => "Diagnostics", .Logging => "Logging", .Coverage => "Coverage",
     }
 }
 
 priv fn description(page: Page) -> str {
     match page {
-        .Overview => "Host services, resolve settings and dispatch typed requests with explicit effects in Blood.",
+        .Overview => "Host services, configure commands and trace typed requests with explicit effects in Blood.",
         .Quickstart => "Run a hosted CLI, then add Moon-Lander to your own Blood package.",
         .Reference => "Browse public types, functions and methods by namespace.",
         .Hosting => "Prepare state once per run, start services in order and shut them down in reverse.",
         .Configuration => "Select deployment and profile files, bind typed settings and trace each value to its source.",
         .Mediator => "Check a typed request before it reaches the handler and transform the reply on success.",
+        .Diagnostics => "Match checked codes and trace configuration failures to the fields and sources involved.",
+        .Logging => "Capture typed values, render templates and send structured events to your own sink.",
         .Coverage => "See which portable Moon-Lander scenarios the Blood binding passes and which capabilities are still missing.",
     }
 }
@@ -100,6 +104,8 @@ priv fn capability_icon(mut v: web.View<()>, page: Page) {
         .Hosting => "M12 2 1 7l11 5 11-5-11-5ZM2 12l10 5 10-5M2 17l10 5 10-5",
         .Configuration => "M3 6h4m4 0h10M3 12h10m4 0h4M3 18h4m4 0h10M7 6a2 2 0 1 0 4 0 2 2 0 1 0-4 0m6 6a2 2 0 1 0 4 0 2 2 0 1 0-4 0m-6 6a2 2 0 1 0 4 0 2 2 0 1 0-4 0",
         .Mediator => "M3 6h3c5 0 7 12 12 12h3m-3-3 3 3-3 3M3 18h3q2 0 4-3m4-6q2-3 4-3h3m-3-3 3 3-3 3",
+        .Diagnostics => "M18 18l4 4M20 11a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM11 6v6m0 3v.2",
+        .Logging => "M3 5h2m4 0h12M3 12h2m4 0h12M3 19h2m4 0h8",
         _ => "",
     }
     icon(mut v, path)
@@ -119,7 +125,7 @@ priv fn overview(mut v: web.View<()>) {
     v.section(class: "sky") { v =>
         v.div(class: "wrap hero") { v =>
             v.div(class: "intro") { v =>
-                v.cls_text("p", "eyebrow", "Moonrockz  /  v0.5.0")
+                v.cls_text("p", "eyebrow", "Moonrockz  /  v0.6.0")
                 v.h1 { v =>
                     v.text("Moon-Lander ")
                     v.cls_text("span", "accent", "for Blood")

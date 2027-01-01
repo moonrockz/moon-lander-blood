@@ -1,8 +1,7 @@
 # Moon-Lander for Blood
 
-`moon_lander` 0.5.0 provides an application host, typed configuration with
-deployment environments, profiles, source-aware validation, time limits
-and request dispatch.
+`moon_lander` 0.6.0 provides an application host, typed configuration,
+request dispatch, diagnostics and structured logging.
 The [Moon-Lander Suite](https://github.com/moonrockz/moon-lander-suite)
 owns the hosting model in `kb/hosting.md`, the portable requirements in
 `kb/contracts.md` and the scenarios in `conformance/kit/`.
@@ -10,7 +9,7 @@ Use the revision in [suite.lock](conformance/suite.lock) for this binding.
 
 The [Blood library](pkg/moon_lander) grants itself no host capabilities.
 It uses Blood's pure `toml` package. Your application supplies the effects
-used by file loading, hooks and commands.
+used by file loading, hooks, commands and log sinks.
 
 The [documentation site](https://moonrockz.github.io/moon-lander-blood/)
 includes a quickstart, tested guides and a summary of suite coverage.
@@ -28,6 +27,8 @@ namespace, a matching source directory and tests alongside its implementation.
 | [`moon_lander.hosting`](pkg/moon_lander/hosting) | `Host.new`, `Host.add`, `Host.run` | [Prepare and share state](examples/quickstart/hosting.blood) |
 | [`moon_lander.configuration`](pkg/moon_lander/configuration) | `load`, `resolve`, `Profiles`, `Snapshot.bind`, `TimeLimit.parse` | [Bind server settings](examples/quickstart/configuration.blood) |
 | [`moon_lander.mediator`](pkg/moon_lander/mediator) | `send`, `Middleware`, `Rejected` | [Reject before dispatch](examples/quickstart/mediator.blood) |
+| [`moon_lander.diagnostics`](pkg/moon_lander/diagnostics) | `Code.parse`, `from_config`, `from_binding` | [Match a configuration failure](examples/quickstart/diagnostics.blood) |
+| [`moon_lander.logging`](pkg/moon_lander/logging) | `Logger.write`, `Logger.report`, `Event.all_properties` | [Capture a build event](examples/quickstart/logging.blood) |
 
 Use `blood map 'moon_lander.*' --sig` from the workspace to browse the API.
 Narrow the pattern to a namespace such as `'moon_lander.configuration.*'`.
@@ -217,6 +218,37 @@ yields 90500 milliseconds and renders as `1m30s500ms` with `canonical()`.
 The valid range is 1 through 2147483647 whole milliseconds. Each part
 must be exact. Parsing a duration does not schedule or enforce a deadline.
 
+### Trace startup and diagnose a failed configuration
+
+The [hello app](examples/hello/main.blood) opts into tracing with
+`MOON_LANDER_TRACE=1`. Its sink writes to standard error. The greeting stays
+on standard output.
+
+```sh
+MOON_LANDER_TRACE=1 blood_local run hello.main
+MOON_LANDER_TRACE=1 blood_local run hello.main -- missing.toml
+```
+
+On success, the host observer calls `event.log(logger)` for each lifecycle
+event. The sink sees `Host started`, `Host stopping` and `Host stopped`.
+If the selected file is missing, preparation reports `config.file.missing`
+and the app exits with code 2 before startup or command output.
+
+Use `diagnostics.from_config` for loading errors and `diagnostics.from_binding`
+for decoding and validation. Each failed rule retains its related field paths
+and sources. `Logger.report` sends the diagnostic and treats its message
+as literal text. Keep custom error messages free of sensitive values.
+
+The [build example](examples/quickstart/logging.blood) captures events in
+memory. Supply an inline sink to `Logger.write` to choose where events go
+and how writes can fail. A logger defaults to Information. Check
+`logger.enabled(level)` before computing expensive arguments.
+
+Template holes like `{Target}` consume JSON values in order. Double braces
+escape braces. Repeated holes display the first binding and retain each
+supplied value. Unbound names stay literal. `event.property("Target")`
+searches bindings only. `event.all_properties()` includes context first.
+
 ### Compare direct dependents
 
 ```sh
@@ -281,7 +313,7 @@ cd "$consumer"
 cat > package.blood <<'BLOOD'
 Package {
     name: "shipping"
-    version: "0.5.0"
+    version: "0.6.0"
     toolchain: "0.0.30"
     caps: []
 }

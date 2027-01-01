@@ -21,6 +21,7 @@ priv fn topics(page: Page) -> Vec<Topic> {
                 ("Host.run", "Prepare fresh state, observe lifetime events, run service hooks and execute one command. Failed preparation skips startup and the command. Hook and command errors are returned as values so shutdown can finish."),
                 ("Run", "The services field holds the shared state for this invocation. Observers, hooks and the command see the same state."),
                 ("Event", "Started signals readiness. Stopping precedes cleanup and Stopped follows it. These events belong to the entire run."),
+                ("Event.log", "Send an Information event with a Phase property from the observer in Host.run. The application supplies the logger and sink."),
                 ("Run.on", "Attach a noncapturing listener to a lifetime event. Registering after the event fires invokes the listener immediately."),
                 ("Run.reason", "Read the first cause of shutdown. Returns None while the run has no stop reason."),
                 ("Run.request_stop", "Request cooperative shutdown. Only the first request can choose an exit code. Passing None preserves the current code."),
@@ -92,6 +93,39 @@ priv fn topics(page: Page) -> Vec<Topic> {
                 ("send", "Pass a context, a request, an ordered list of layers and an inline handler. The handler runs once on acceptance and retains the caller’s effects. Its failures propagate unchanged."),
                 ("Middleware", "Before hooks run in list order. After hooks edit a successful reply in reverse order. Both are optional and noncapturing. Pass per-call data through the context."),
                 ("Rejected", "Return a reason from a before hook to stop all later checks and skip the handler. Neither rejection nor handler failure runs after hooks."),
+            ] },
+        ],
+        .Diagnostics => [
+            Topic { title: "Match a code", entries: [
+                ("Code", "A case-sensitive identifier made of nonempty segments of ASCII letters, digits and underscores."),
+                ("Code.parse", "Check the spelling of a code or prefix. Use a single dot or hyphen between segments."),
+                ("InvalidCode", "Distinguish an empty input, a missing segment and a character outside the allowed alphabet."),
+                ("Code.text", "Get the original spelling, including separators and letter case."),
+                ("Code.matches", "Match the whole code or a prefix ending just before a dot or hyphen."),
+            ] },
+            Topic { title: "Report configuration errors", entries: [
+                ("Diagnostic", "Pair a checked code with a message and optional field locations. Logger.report passes the whole record to the sink."),
+                ("Location", "Identify a field by its full path and the label of its winning source."),
+                ("from_config", "Map a loading failure to a config code. Preserve the original error description and any control location."),
+                ("from_binding", "Convert missing and decoding failures to a single diagnostic, or return one per validation issue in order. Use safe messages in custom rules."),
+            ] },
+        ],
+        .Logging => [
+            Topic { title: "Choose a logger", entries: [
+                ("Logger", "Set a category and minimum level. The default minimum is Information. Each write takes a caller-owned sink."),
+                ("Level", "Levels increase from Trace through Debug, Information, Warning and Error to Critical."),
+                ("Logger.enabled", "Check the threshold before building expensive arguments."),
+                ("Logger.with_property", "Create a child logger with one more context property. The parent is unchanged."),
+            ] },
+            Topic { title: "Send a record", entries: [
+                ("Logger.write", "Supply JSON values in template order. Double braces escape braces. Missing holes stay literal and extra values are ignored. An enabled write propagates sink failures."),
+                ("Logger.report", "Send an Error event with a diagnostic, its literal message and an empty template. The minimum level still applies."),
+            ] },
+            Topic { title: "Read an event", entries: [
+                ("Event", "Inspect the category, level, original template, rendered message, context and positional properties. Diagnostic events also retain the original diagnostic."),
+                ("Property", "A name and a typed JSON value. Strings render without quotes and other values render as JSON."),
+                ("Event.property", "Find the first bound value with this name, excluding context. Repeated holes display this value even when later arguments differ."),
+                ("Event.all_properties", "Read outer to inner context followed by positional bindings, keeping every duplicate name."),
             ] },
         ],
         _ => [],

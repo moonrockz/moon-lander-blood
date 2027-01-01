@@ -138,7 +138,7 @@ h2, h3 { font-weight: 650; letter-spacing: -.04em; font-size: 2rem; line-height:
 .section-title { margin-bottom: 24px }
 .section-title a { color: var(--pink); gap: 8px; font-weight: 600; font-size: .96rem }
 .section-title a:hover { color: var(--gold) }
-.cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px }
+.cards { display: grid; gap: 24px }
 .card {
   --highlight: var(--gold);
   display: grid;
@@ -152,6 +152,13 @@ h2, h3 { font-weight: 650; letter-spacing: -.04em; font-size: 2rem; line-height:
 }
 .card:nth-child(2) { --highlight: var(--blue) }
 .card:nth-child(3) { --highlight: var(--pink) }
+.card:nth-child(4), .namespace:nth-child(4) { --highlight: var(--violet) }
+.card:nth-child(5), .namespace:nth-child(5) { --highlight: var(--teal) }
+@media (min-width: 951px) {
+  .cards { grid-template-columns: repeat(6, minmax(0, 1fr)) }
+  .card { grid-column: span 2 }
+  .card:nth-child(n+4) { grid-column: span 3 }
+}
 .card:hover { color: var(--ink); border-color: var(--highlight) }
 .card .icon:first-child { color: var(--highlight); width: 29px; stroke-width: 1.6 }
 .card h3 { font-size: 1.55rem }
@@ -250,6 +257,13 @@ pre { padding: 22px; white-space: pre-wrap; overflow: auto; font-size: .9rem; li
   border: 1px solid var(--line); border-radius: 16px; padding: 24px;
 }
 .namespace:nth-child(2) { --highlight: var(--blue) }
+/* Let shorter lists stack alongside Configuration in the full index. */
+@media (min-width: 700px) {
+  .namespaces:not(:has(.result[hidden])) .namespace:nth-child(2) { grid-row: span 3 }
+}
+@media (min-width: 1112px) {
+  .namespaces:not(:has(.result[hidden])) .namespace:first-child { grid-row: span 2 }
+}
 .namespace:nth-child(3) { --highlight: var(--pink) }
 .namespace h2 { font-size: 1.45rem }
 .namespace h2 a, .result, .example-link, .symbol-head { display: flex; align-items: center; gap: 12px }
