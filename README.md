@@ -523,3 +523,9 @@ combines scheduled sends with concurrent asks.
 
 See [coverage and follow-up work](docs/coverage.md) for the exact suite cases
 and current limits.
+
+## License
+
+Moon-Lander for Blood is licensed under the [Apache License 2.0](LICENSE).
+See [Artwork and licenses](site/README.md#artwork-and-licenses) for third-party
+assets used by the documentation site.
