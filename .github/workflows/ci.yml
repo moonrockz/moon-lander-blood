@@ -93,7 +93,7 @@ jobs:
           repo="$(git rev-parse --show-toplevel)"
           rev="$(git rev-parse HEAD)"
           consumer="$(mktemp -d)"
-          cp examples/quickstart/{hosting,configuration,mediator}.blood "$consumer/"
+          cp examples/quickstart/{hosting,configuration,mediator,diagnostics,logging}.blood "$consumer/"
           cd "$consumer"
           printf '%s\n' 'Package { name: "quickstart", caps: [] }' > package.blood
           blood pkg add "file://$repo" --rev "$rev" --path pkg/moon_lander

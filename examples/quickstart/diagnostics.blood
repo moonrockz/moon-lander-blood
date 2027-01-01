@@ -1,0 +1,9 @@
+namespace quickstart
+
+test "route missing files to the configuration file handler" {
+    let problem = moon_lander.diagnostics.from_config(.MissingFile("app.toml"))
+    let files = moon_lander.diagnostics.Code.parse("config.file")?
+    assert problem.code.matches(files)
+    assert problem.code.text() == "config.file.missing"
+    assert problem.message == "Configuration file app.toml was not found"
+}
