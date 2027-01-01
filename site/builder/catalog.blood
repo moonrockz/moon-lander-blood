@@ -36,9 +36,19 @@ priv fn topics(page: Page) -> Vec<Topic> {
         ],
         .Configuration => [
             Topic { title: "Choose inputs", entries: [
-                ("Options", "Set app to a name containing ASCII letters, digits, hyphens or underscores. The defaults field takes inline TOML and defaults to empty text. The file field defaults to None."),
+                ("Options", "Set app to a name containing ASCII letters, digits, hyphens or underscores. The defaults field takes inline TOML and defaults to empty text. Deployment and profile discovery are independent opt-ins. Both default to None."),
                 ("load", "Read the optional <app>.toml and the environment through the caller’s Fs and Env effects. Selecting an explicit path replaces the implicit file and makes the selected file mandatory."),
-                ("resolve", "Resolve captured TOML contents and environment pairs without I/O. Pass None for an absent primary file. Environment overrides take priority over the selected file, then defaults."),
+                ("resolve", "Resolve captured TOML contents and environment pairs without I/O. Pass None for an absent primary file. Supply adjacent files as optional path and TOML pairs. Ordinary environment overrides always win."),
+            ] },
+            Topic { title: "Select profiles", entries: [
+                ("Deployment", "Enable the adjacent <app>.<name>.toml file. Selection prefers an explicit name, then a nonempty <APP>_ENVIRONMENT variable, then fallback. File names preserve case."),
+                ("Profiles", "Set application includes, fallback roots and named groups. The standard primary may override groups and supply its own include, active and default lists."),
+                ("Selection", "Automatic uses the variable, base active list, base default list or policy fallback. Selected supplies roots directly. Disabled suppresses all profiles, including includes, while preserving deployment."),
+                ("ProfileResolution", "Inspect the selected roots and expanded active names in merge order. Missing files leave names active. Check active.contains(name) for membership."),
+                ("Selector", "Identify the winning source of the roots or the source that disabled processing. Active and Default carry the primary path."),
+                ("ProfileResolution.reason", "Look up the last reason a name became active. An inactive name returns None without reading any files."),
+                ("ProfileReason", "A root was selected directly. Include identifies a policy or file. Member names the parent group and the source of its definition."),
+                ("Candidate", "Inspect each requested path in load order. A missing optional file has loaded set to false. Inactive profiles never enter this list."),
             ] },
             Topic { title: "Read settings", entries: [
                 ("Snapshot", "An owned result of resolution. Lookups read the captured values and never consult the environment again."),
@@ -73,7 +83,7 @@ priv fn topics(page: Page) -> Vec<Topic> {
                 ("TimeLimitRule", "Distinguish malformed numbers and units, ordering, precision and range failures. UnknownUnit preserves the original spelling."),
             ] },
             Topic { title: "Handle errors", entries: [
-                ("Error", "Distinguish invalid inputs, missing and unreadable files, parse failures and invalid variable paths. InvalidToml carries the source, line and column."),
+                ("Error", "Distinguish invalid inputs, missing and unreadable files, parse failures and invalid variable paths. InvalidToml carries the source, line and column. Control identifies the source, control path and broken rule."),
                 ("Error.message", "Format a diagnostic that identifies the failing input without including the setting value."),
             ] },
         ],
