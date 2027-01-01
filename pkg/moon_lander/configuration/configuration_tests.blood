@@ -1,0 +1,171 @@
+namespace moon_lander.configuration
+
+priv fn hello() -> Options {
+    Options { app: "hello", defaults: "greeting.name='world'\ngreeting.title='Dr'" }
+}
+
+priv fn explicit() -> Options {
+    let options = hello()
+    options.file = .Some("other.toml")
+    options
+}
+
+priv fn selected(raw: str) -> Snapshot fails { Error } {
+    resolve(explicit(), .Some("[greeting]\nname='Grace'"), [("HELLO_GREETING__NAME", raw.clone())])?
+}
+
+priv fn check_text(snapshot: Snapshot, key: str, expected: str, source: Source) needs { std.r#test.Asserts } {
+    let .Some(entry) = snapshot.lookup(key) else { assert false; return }
+    let .Text(text) = entry.value else { assert false; return }
+    assert text == expected
+    assert entry.source == source
+}
+
+test "@case.config.defaults No primary" {
+    let snapshot = resolve(hello(), .None, [])?
+    check_text(snapshot, "greeting.name", "world", .Defaults)
+}
+
+test "@case.config.file A file supplies only the name" {
+    let snapshot = resolve(hello(), .Some("[greeting]\nname='Grace'"), [])?
+    check_text(snapshot, "greeting.name", "Grace", .File("hello.toml"))
+    check_text(snapshot, "greeting.title", "Dr", .Defaults)
+}
+
+test "@case.config.environment Environment overrides an explicit file" {
+    check_text(selected("Ada")?, "greeting.name", "Ada", .Environment("HELLO_GREETING__NAME"))
+}
+
+test "@case.config.missing An explicit file is required" {
+    let result = try resolve(explicit(), .None, [])
+    let .Err(error) = result else { assert false; return }
+    assert error == .MissingFile("other.toml")
+}
+
+priv fn check_overlap(vars: [(str, str)]) needs { std.r#test.Asserts } fails { Error } {
+    let snapshot = resolve(hello(), .None, vars)?
+    check_text(snapshot, "greeting.name", "Grace", .Environment("HELLO_GREETING"))
+    check_text(snapshot, "greeting.title", "Dr", .Environment("HELLO_GREETING__TITLE"))
+}
+
+test "@case.config.parent-first Parent object inserted first" {
+    check_overlap([
+        ("HELLO_GREETING", r#"{"name":"Grace"}"#),
+        ("HELLO_GREETING__NAME", "Ada"),
+        ("HELLO_GREETING__TITLE", "Dr"),
+    ])?
+}
+
+test "@case.config.parent-last Parent object inserted last" {
+    check_overlap([
+        ("HELLO_GREETING__TITLE", "Dr"),
+        ("HELLO_GREETING__NAME", "Ada"),
+        ("HELLO_GREETING", r#"{"name":"Grace"}"#),
+    ])?
+}
+
+test "@case.config.space Initial space keeps an array literal as text" {
+    check_text(selected(" []")?, "greeting.name", " []", .Environment("HELLO_GREETING__NAME"))
+}
+
+test "@case.config.array A JSON array has a distinct type" {
+    let .Some(entry) = selected("[]")?.lookup("greeting.name") else { assert false; return }
+    assert entry.value is .Array
+    assert entry.source == .Environment("HELLO_GREETING__NAME")
+}
+
+test "@case.config.scalar A parent scalar replaces a record" {
+    let snapshot = resolve(hello(), .None, [
+        ("HELLO_GREETING__NAME", "Ada"), ("HELLO_GREETING", "plain"),
+    ])?
+    assert snapshot.lookup("greeting.name") is .None
+    assert snapshot.lookup("greeting.title") is .None
+    check_text(snapshot, "greeting", "plain", .Environment("HELLO_GREETING"))
+}
+
+test "load selects exactly one file and snapshots the environment" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let empty = load(hello())?
+        check_text(empty, "greeting.name", "world", .Defaults)
+        std.sys.write_text("hello.toml", "greeting.name='Grace'")?
+        std.sys.write_text("other.toml", "greeting.title='Prof'")?
+        check_text(load(hello())?, "greeting.name", "Grace", .File("hello.toml"))
+        let other = load(explicit())?
+        check_text(other, "greeting.name", "world", .Defaults)
+        check_text(other, "greeting.title", "Prof", .File("other.toml"))
+        std.sys.Env.Test.set("HELLO_GREETING__NAME", "Ada")
+        let captured = load(explicit())?
+        std.sys.Env.Test.set("HELLO_GREETING__NAME", "Katherine")
+        check_text(captured, "greeting.name", "Ada", .Environment("HELLO_GREETING__NAME"))
+    }
+}
+
+test "a variable cannot hide a missing, unreadable or malformed file" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HELLO_GREETING__NAME", "Ada")
+        assert (try load(explicit())) is .Err(.MissingFile("other.toml"))
+        std.sys.Fs.make_dir_all("other.toml")?
+        assert (try load(explicit())) is .Err(.UnreadableFile("other.toml"))
+        std.sys.write_text("hello.toml", "greeting.name = 'secret")?
+        let .Err(error) = try load(hello()) else { assert false; return }
+        assert error is .InvalidToml { source: .File("hello.toml"), line: 1, .. }
+        assert !error.message().contains("secret")
+    }
+}
+
+test "invalid options or paths fail without revealing values" {
+    assert (try resolve(.{ app: "../hello" }, .None, [])) is .Err(.InvalidApp)
+    assert (try resolve(.{ app: "hello", file: .Some("other.ini") }, .None, [])) is .Err(.UnsupportedFile("other.ini"))
+    assert (try resolve(.{ app: "app", defaults: "?" }, .None, [])) is .Err(.InvalidToml { source: .Defaults, .. })
+    for name in ["HELLO_", "HELLO_NAME__", "HELLO_GREETING____NAME"] {
+        let .Err(error) = try resolve(hello(), .None, [(name.clone(), "secret")]) else { assert false; return }
+        assert error == .InvalidVariable(name.clone())
+    }
+}
+
+test "prefix, single underscores and case ties are deterministic" {
+    let snapshot = resolve(.{ app: "my-tool" }, .None, [
+        ("my_tool___GREETING__FIRST_NAME", "Ada"),
+        ("OTHER_GREETING__FIRST_NAME", "Eve"),
+        ("MY_TOOL_GREETING__FIRST_NAME", "Grace"),
+    ])?
+    check_text(snapshot, "greeting.first_name", "Ada", .Environment("my_tool___GREETING__FIRST_NAME"))
+}
+
+test "numbers are exact and unrecognized values retain their original text" {
+    for raw in ["9223372036854775808", "[not json", " 3", "false ", "", "1.5"] {
+        check_text(selected(raw)?, "greeting.name", raw, .Environment("HELLO_GREETING__NAME"))
+    }
+    let snapshot = resolve(.{ app: "db" }, .Some("id=9007199254740993\nstrict=true"), [
+        ("DB_STRICT", "FALSE"), ("DB_PORT", "+003"), ("DB_BIG", "9007199254740993"),
+    ])?
+    assert snapshot.lookup("id") is .Some(Setting { value: .Integer(9007199254740993), source: .File("db.toml") })
+    assert snapshot.lookup("big") is .Some(Setting { value: .Integer(9007199254740993), .. })
+    assert snapshot.lookup("strict") is .Some(Setting { value: .Boolean(false), .. })
+    assert snapshot.lookup("port") is .Some(Setting { value: .Integer(3), .. })
+}
+
+test "nested objects retain untouched siblings and arrays replace descendants" {
+    let snapshot = resolve(.{ app: "db" }, .Some("server.port=80\nserver.tls.mode='on'\n'other.key'=4"), [
+        ("DB_SERVER", r#"{"port":null,"tls":{"cert":"file"},"list":[1,2]}"#),
+        ("DB_SERVER__LIST__OLD", "x"),
+    ])?
+    assert snapshot.lookup("server.port") is .Some(Setting { value: .Integer(80), source: .File("db.toml") })
+    check_text(snapshot, "server.tls.mode", "on", .File("db.toml"))
+    check_text(snapshot, "server.tls.cert", "file", .Environment("DB_SERVER"))
+    assert snapshot.at(["other.key"]) is .Some(Setting { value: .Integer(4), .. })
+    assert snapshot.lookup("other.key") is .None
+    assert snapshot.lookup("server.list.old") is .None
+    let .Some(list) = snapshot.lookup("server.list") else { assert false; return }
+    let .Array(items) = list.value else { assert false; return }
+    assert items.len() == 2
+    assert items[1] is .Integer(2)
+}
+
+test "a nested null-only override cannot displace a scalar" {
+    let settings = resolve(.{ app: "db", defaults: "server='off'" }, .None, [
+        ("DB_SERVER__TLS", r#"{"cert":null}"#),
+    ])?
+    check_text(settings, "server", "off", .Defaults)
+    assert settings.lookup("server.tls.cert") is .None
+}

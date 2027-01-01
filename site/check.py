@@ -36,7 +36,7 @@ class Page(HTMLParser):
 def main():
     pages = {urljoin(BASE, file.parent.relative_to(ROOT).as_posix() + "/"): Page(file)
              for file in ROOT.rglob("index.html")}
-    required = {BASE + route for route in ("", "quickstart/", "hosting/", "mediator/", "coverage/")}
+    required = {BASE + route for route in ("", "quickstart/", "hosting/", "configuration/", "mediator/", "coverage/")}
     assert required <= pages.keys(), f"Missing pages {required - pages.keys()}"
     sitemap = ElementTree.parse(ROOT / "sitemap.xml")
     assert {loc.text for loc in sitemap.findall(".//{*}loc")} == pages.keys(), "Stale sitemap"
@@ -54,7 +54,7 @@ def main():
                 assert (ROOT / path.removeprefix(BASE)).is_file(), f"Missing {link} on {url}"
     for asset in re.findall(r'url\(([^)]+)\)', (ROOT / "style.css").read_text()):
         assert (ROOT / asset.strip('"\'')).is_file(), f"Missing CSS asset {asset}"
-    for name in ("hosting", "mediator"):
+    for name in ("hosting", "configuration", "mediator"):
         source = HERE.parent / f"examples/quickstart/{name}.blood"
         assert source.read_text() in pages[BASE + name + "/"].copies, f"Stale {name} example"
     print(f"Verified {len(pages)} pages, site links, assets and copyable Blood examples")

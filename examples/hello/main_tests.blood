@@ -1,0 +1,31 @@
+namespace hello
+
+test "the command prints the winning source" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.write_text("chosen.toml", "greeting.name='Grace'")?
+        std.sys.Env.Test.push_arg("chosen.toml")
+        std.sys.Env.Test.set("HELLO_GREETING__NAME", "Ada")
+        assert cli() == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "Hello, Ada! (from HELLO_GREETING__NAME)\n"
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
+
+test "missing required file prevents command output even with an override" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.Test.push_arg("missing.toml")
+        std.sys.Env.Test.set("HELLO_GREETING__NAME", "Ada")
+        assert cli() == 2
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert std.sys.Stdio.Capture.stderr_text()? == "Configuration file missing.toml was not found\n"
+    }
+}
+
+test "an array cannot become a greeting" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.Test.set("HELLO_GREETING__NAME", "[]")
+        assert cli() == 2
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert std.sys.Stdio.Capture.stderr_text()? == "Expected text at greeting.name from HELLO_GREETING__NAME\n"
+    }
+}

@@ -1,0 +1,69 @@
+namespace moon_lander.configuration
+
+priv fn json_value(input: std.json.Value) -> Value {
+    match input {
+        .Null => .Null,
+        .Bool { value } => .Boolean(value),
+        .Str { value } => .Text(value.clone()),
+        .Number { value } => {
+            if input.as_i64() is .Some(n) { return .Integer(n) }
+            .JsonNumber(value.text.clone())
+        },
+        .List { items } => {
+            let values: Vec<Value> = []
+            for i in 0..items.len() { values.push(json_value(items[i])) }
+            .Array(values)
+        },
+        .Object { keys, values } => {
+            let fields: Vec<(str, Value)> = []
+            for i in 0..keys.len() { fields.push((keys[i].clone(), json_value(values[i]))) }
+            .Object(fields)
+        },
+    }
+}
+
+priv fn decode(raw: str) -> Value {
+    if std.text.eq_ignore_ascii_case(raw, "true") { return .Boolean(true) }
+    if std.text.eq_ignore_ascii_case(raw, "false") { return .Boolean(false) }
+    let parsed: Option<i64> = try std.num.parse_i64(raw)
+    if parsed is .Some(number) { return .Integer(number) }
+    if raw.starts_with("[") || raw.starts_with("{") {
+        if (try std.json.Value.parse(raw)) is .Ok(doc) { return json_value(doc) }
+    }
+    .Text(raw.clone())
+}
+
+priv struct Variable {
+    priv path: Vec<str>
+    priv normalized: str
+    priv name: str
+    priv index: u64
+}
+
+priv fn apply_environment(mut root: Branch, app: str, env: [(str, str)]) fails { Error } {
+    let prefix = std.text.ascii_lower_str(app).replace("-", "_")
+    prefix.push("_")
+    let vars: Vec<Variable> = []
+    for i in 0..env.len() {
+        let (name, _) = env[i]
+        let key = std.text.ascii_lower_str(name)
+        if !key.starts_with(prefix) { continue }
+        let start = prefix.len()
+        while start < key.len() && key.byte(start) == '_' { start = start + 1 }
+        let path = key[start..].clone().split("__")
+        if path.contains("") || path.len() > 128 { fail .InvalidVariable(name.clone()) }
+        vars.push(Variable { normalized: std.text.join(path, "."), path, name: name.clone(), index: i })
+    }
+    // Apply children first so a parent object overrides only the keys it supplies.
+    vars.sort_by { a, b =>
+        if a.path.len() > b.path.len() { return .Less }
+        if a.path.len() < b.path.len() { return .Greater }
+        let order = std.text.cmp(a.normalized, b.normalized)
+        if order is .Equal { return std.text.cmp(a.name, b.name) }
+        order
+    }
+    for item in vars {
+        let (_, raw) = env[item.index]
+        let _ = overlay(mut root, item.path, decode(raw), .Environment(item.name.clone()))
+    }
+}
