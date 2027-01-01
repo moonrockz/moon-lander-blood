@@ -1,0 +1,97 @@
+namespace moon_lander.actors
+
+@derive(Copy, Eq, Show)
+pub enum DeliveryError { Closed, NoReply, Cancelled }
+
+@derive(Copy)
+pub enum Next<R> { Continue, Reply(R), Stop }
+
+priv enum Letter<M, R> {
+    Tell(M),
+    Ask { message: M, reply: std.sync.Sink<Result<R, DeliveryError>> },
+}
+
+/// A borrowed local mailbox. Its address identifies one lifetime in a system.
+pub struct Ref<M, R> {
+    pub address: u64
+    priv inbox: std.sync.Channel<Letter<M, R>>
+}
+
+priv fn discard<M: std.Portable, R: std.Portable>(move letter: Letter<M, R>) {
+    match move letter {
+        .Tell(_) => (),
+        .Ask { message: _, reply } => reply.release(),
+    }
+}
+
+priv fn closed() -> DeliveryError {
+    if std.tasks.scope_cancelled() { .Cancelled } else { .Closed }
+}
+
+priv fn admit<M: std.Portable, R: std.Portable>(
+    actor: Ref<M, R>, move letter: Letter<M, R>,
+) fails { DeliveryError } {
+    if std.tasks.scope_cancelled() {
+        discard(move letter)
+        fail .Cancelled
+    }
+    match move actor.inbox.send(move letter) {
+        .Ok => (),
+        .Err(.Closed { item }) => { discard(move item); fail closed() },
+        .Err(.Full { item }) => { discard(move item); fail closed() },
+    }
+}
+
+/// Return once the mailbox has accepted the message.
+pub fn Ref.send<M: std.Portable, R: std.Portable>(
+    actor: Ref<M, R>, move message: M,
+) fails { DeliveryError } {
+    admit(actor, .Tell(message))?
+}
+
+/// Each ask has its own reply channel. Abandoning it leaves accepted work intact.
+pub fn Ref.ask<M: std.Portable, R: std.Portable>(
+    actor: Ref<M, R>, move message: M,
+) -> R fails { DeliveryError } {
+    let answers = std.sync.Channel.new<Result<R, DeliveryError>>(1)
+    defer answers.release()
+    admit(actor, .Ask { message, reply: answers.sink() })?
+    let result = answers.recv() catch { _ => fail closed() }
+    result?
+}
+
+priv fn seal<M: std.Portable, R: std.Portable>(actor: Ref<M, R>) {
+    actor.inbox.close()
+    loop {
+        match move actor.inbox.try_recv() {
+            .Ok(letter) => discard(move letter),
+            .Err(_) => break,
+        }
+    }
+}
+
+priv fn serve<S: std.Storable, M: std.Storable + std.Portable, R: std.Portable>(
+    actor: Ref<M, R>, move state: S,
+    handle: (mut S, move M) -> Next<R> from { handle },
+) -> End {
+    defer seal(actor)
+    loop {
+        if std.tasks.scope_cancelled() { return .Cancelled }
+        let letter = actor.inbox.recv() catch {
+            std.sync.ChannelClosed {} => return if std.tasks.scope_cancelled() { .Cancelled } else { .Completed },
+        }
+        match move letter {
+            .Tell(message) => {
+                if handle(mut state, move message) is .Stop { return .Completed }
+            },
+            .Ask { message, reply } => {
+                defer reply.release()
+                match move handle(mut state, move message) {
+                    .Reply(value) => { let _ = reply.send(.Ok(value)) },
+                    .Continue => { let _ = reply.send(.Err(.NoReply)) },
+                    .Stop => { actor.inbox.close(); return .Completed },
+                }
+            },
+        }
+    }
+}

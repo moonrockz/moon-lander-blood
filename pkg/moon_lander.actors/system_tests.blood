@@ -1,0 +1,176 @@
+namespace moon_lander.actors
+
+@derive(Copy)
+priv enum Message { Add(u64), Read, Halt }
+
+priv fn counter(mut state: u64, move msg: Message) -> Next<u64> {
+    match msg {
+        .Add(n) => { state = state + n; .Continue },
+        .Read => .Reply(state),
+        .Halt => .Stop,
+    }
+}
+
+test "@case.j2.counter An ask observes the preceding update" {
+    provide { std.tasks.PoolTasks } {
+        let system = System.new()
+        defer system.close()
+        let reply = system.run<u64, Message, u64, u64>([4], counter, { _ => () }) { pool => try {
+            let actor = pool.next()
+            actor.send(.Add(3))?
+            actor.ask(.Read)?
+        } }?
+        assert reply == 7
+    }
+}
+
+test "@case.j2.events A normal stop retains actor identity" {
+    let events = std.sync.Mutex.new<Vec<Event>>([])
+    defer { let _ = events.into_inner() }
+    provide { std.tasks.PoolTasks } {
+        let system = System.new()
+        defer system.close()
+        let address = system.run<u64, Message, u64, u64>([0], counter, { event =>
+            events.with { items => items.push(event) }
+        }) { pool => try {
+            let actor = pool.next()
+            actor.send(.Halt)?
+            actor.address
+        } }?
+        assert events.with { items => items.clone() } == [Event.Started(address), .Ended { address, reason: .Completed }]
+    }
+}
+
+test "@case.j2.workers Round robin wraps to the first member" {
+    provide { std.tasks.PoolTasks } {
+        let system = System.new()
+        defer system.close()
+        let replies = system.run<u64, Message, u64, Vec<u64>>([2, 8], counter, { _ => () }) { pool => try {
+            let values: Vec<u64> = []
+            for _ in 0..3 { values.push(pool.next().ask(.Read)?) }
+            values
+        } }?
+        assert replies == [2, 8, 2]
+    }
+}
+
+@timeout(ms: 5000)
+test "a missing reply leaves the actor alive while a stop closes the mailbox" {
+    provide { std.tasks.PoolTasks } {
+        let system = System.new()
+        defer system.close()
+        let closed = system.run<u64, Message, u64, bool>([1], counter, { _ => () }) { pool => try {
+            let actor = pool.next()
+            let no_reply = try actor.ask(.Add(6))
+            let value = actor.ask(.Read)?
+            let stopped = try actor.ask(.Halt)
+            let later = try actor.send(.Read)
+            no_reply is .Err(.NoReply) && value == 7 && stopped is .Err(.Closed) && later is .Err(.Closed)
+        } }?
+        assert closed
+    }
+}
+
+@timeout(ms: 5000)
+test "a stop releases an ask behind it" {
+    provide { std.tasks.PoolTasks } {
+        let system = System.new()
+        defer system.close()
+        let closed = system.run<u64, Message, u64, bool>([0], counter, { _ => () }) { pool => try {
+            let actor = pool.next()
+            actor.send(.Halt)?
+            (try actor.ask(.Read)) is .Err(.Closed)
+        } }?
+        assert closed
+    }
+}
+
+test "a client failure drains accepted work and a new run has a fresh address" {
+    let events = std.sync.Mutex.new<Vec<Event>>([])
+    defer { let _ = events.into_inner() }
+    let sum = std.sync.Mutex.new(0u64)
+    defer { let _ = sum.into_inner() }
+    provide { std.tasks.PoolTasks } {
+        let system = System.new()
+        defer system.close()
+        let failed = try {
+            let _ = system.run<u64, u64, (), ()>([0], { state, move n =>
+                state = state + n
+                sum.with { total => total = state }
+                .Continue
+            }, { event => events.with { log => log.push(event) } }) { pool =>
+                let actor = pool.next()
+                if (try actor.send(4)) is .Err { return .Err(.Closed) }
+                if (try actor.send(5)) is .Err { return .Err(.Closed) }
+                .Err(.NoReply)
+            }?
+            false
+        } catch {
+            DeliveryError.NoReply => true,
+            _ => ?,
+        }
+        assert failed
+        assert sum.with { n => n } == 9
+        let next = system.run<u64, Message, u64, u64>([0], counter, { _ => () }) { pool =>
+            .Ok(pool.next().address)
+        }?
+        let log = events.with { items => items.clone() }
+        let .Started(first) = log[0] else { assert false; return }
+        assert log.len() == 2 && first != next
+        assert log[1] == .Ended { address: first, reason: .Completed }
+    }
+}
+
+test "an empty pool is rejected before the client runs" {
+    provide { std.tasks.PoolTasks } {
+        let system = System.new()
+        defer system.close()
+        let rejected = try {
+            let _ = system.run<u64, Message, u64, ()>([], counter, { _ => () }) { _ => .Ok(()) }?
+            false
+        } catch {
+            StartError.EmptyPool => true,
+            _ => ?,
+        }
+        assert rejected
+    }
+}
+
+test "owned messages and replies preserve independent worker state" {
+    provide { std.tasks.PoolTasks } {
+        let system = System.new()
+        defer system.close()
+        let values = system.run<str, str, str, Vec<str>>(["a", "b"], { state, move suffix =>
+            state = "$state$suffix"
+            .Reply(state.clone())
+        }, { _ => () }) { pool => try {
+            let replies: Vec<str> = []
+            for part in ["1", "2", "3"] { replies.push(pool.next().ask(part.clone())?) }
+            replies
+        } }?
+        assert values == ["a1", "b2", "a13"]
+    }
+}
+
+@timeout(ms: 5000)
+test "cancelling the run releases idle workers and rejects further asks" {
+    let events = std.sync.Mutex.new<Vec<Event>>([])
+    defer { let _ = events.into_inner() }
+    provide { std.tasks.PoolTasks } {
+        let system = System.new()
+        defer system.close()
+        scope {
+            let token = std.tasks.scope_token()
+            let cancelled = system.run<u64, Message, u64, bool>([0], counter, { event =>
+                events.with { log => log.push(event) }
+            }) { pool => try {
+                let actor = pool.next()
+                let _ = actor.ask(.Read)?
+                token.cancel()
+                (try actor.ask(.Read)) is .Err(.Cancelled)
+            } }?
+            assert cancelled
+        }
+        assert events.with { log => log.clone() } == [Event.Started(1), .Ended { address: 1, reason: .Cancelled }]
+    }
+}

@@ -1,0 +1,41 @@
+namespace moon_lander.actors
+
+@derive(Copy, Eq, Show)
+pub struct EmptySchedule {}
+
+/// A finite sequence of delays. The first delay is capped too.
+@derive(Copy)
+pub struct Schedule {
+    priv delay: u64
+    priv maximum: u64
+    priv remaining: u64
+}
+
+pub fn Schedule.exponential(
+    first: moon_lander.configuration.TimeLimit,
+    maximum: moon_lander.configuration.TimeLimit,
+    count: u64,
+) -> Schedule fails { EmptySchedule } {
+    if count == 0 { fail EmptySchedule {} }
+    let cap = maximum.milliseconds()
+    let start = first.milliseconds()
+    Schedule { delay: if start > cap { cap } else { start }, maximum: cap, remaining: count }
+}
+
+pub fn Schedule.next_ms(mut plan: Schedule) -> Option<u64> {
+    if plan.remaining == 0 { return .None }
+    let delay = plan.delay
+    plan.remaining = plan.remaining - 1
+    plan.delay = if delay > plan.maximum - delay { plan.maximum } else { delay * 2 }
+    .Some(delay)
+}
+
+/// Wait for one step. Cancellation leaves the cursor on the unissued step.
+pub fn Schedule.wait_next(mut plan: Schedule) -> Option<u64>
+    needs { std.tasks.Tasks } fails { std.tasks.Cancelled } {
+    let cursor = plan
+    let .Some(delay) = cursor.next_ms() else { return .None }
+    std.tasks.sleep(std.time.millis(delay.to_i64()))?
+    plan = cursor
+    .Some(delay)
+}

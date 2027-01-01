@@ -1,0 +1,13 @@
+namespace moon_lander.actors
+
+@derive(Copy, Eq, Show)
+pub struct InvalidParallelism { pub value: u64 }
+
+/// Run a branch for each zero-based input index. Blood's bounded task driver
+/// claims the next index as a worker frees up and returns results in index order.
+pub fn gather<R: std.Portable>(
+    count: u64, parallelism: u64, branch: (u64) -> R from {},
+) -> Vec<R> needs { std.tasks.Tasks } fails { InvalidParallelism } {
+    if parallelism == 0 || parallelism > 64 { fail InvalidParallelism { value: parallelism } }
+    std.tasks.for_n_bounded(count, parallelism, branch)
+}
