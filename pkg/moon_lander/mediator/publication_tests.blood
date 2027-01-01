@@ -1,0 +1,114 @@
+namespace moon_lander.mediator
+
+priv fn check_failures(result: Result<(), PublishFailed<str>>) {
+    let .Err(report) = result else { assert false; return }
+    assert report.handlers == 3
+    assert report.failures.len() == 2
+    assert report.failures[0].position == 1
+    assert report.failures[0].cause == "private-event"
+    assert report.failures[1].position == 3
+    assert report.failures[1].cause == "private-cause"
+    assert report.message() == "Publish failed: 2 of 3 handlers raised an error (positions 1, 3)"
+}
+
+priv fn reject(id: u64, event: str) -> Result<(), str> {
+    if id == 1 { return .Err(event.clone()) }
+    if id == 3 { return .Err("private-cause") }
+    .Ok(())
+}
+
+test "@case.j2.publish Ordered delivery continues past the first failure" {
+    let topic: Topic<(), str, u64, str> = .{ subscribers: [1, 2, 3] }
+    let seen: Vec<u64> = []
+    let result = topic.publish((), "private-event") { _, id, event =>
+        seen.push(id)
+        reject(id, event)
+    }
+    assert seen == [1, 2, 3]
+    check_failures(result)
+}
+
+test "@case.j2.concurrent Concurrent failures retain registration order" {
+    provide { std.tasks.PoolTasks } {
+        let topic: Topic<(), str, u64, str> = .{ subscribers: [1, 2, 3] }
+        let first = std.sync.Latch.new(1)
+        let third = std.sync.Latch.new(1)
+        let seen = std.sync.Mutex.new<Vec<u64>>([])
+        let result = topic.publish_concurrent((), "private-event") { _, id, event =>
+            seen.with { ids => ids.push(id) }
+            if id == 1 {
+                first.count_down()
+                if !third.wait_timeout(std.time.seconds(5)) { return .Err("third never arrived") }
+            }
+            if id == 3 {
+                if !first.wait_timeout(std.time.seconds(5)) { return .Err("first never arrived") }
+                third.count_down()
+            }
+            reject(id, event)
+        }
+        let deliveries = seen.into_inner()
+        deliveries.sort()
+        assert deliveries == [1, 2, 3]
+        check_failures(result)
+    }
+}
+
+test "@case.j2.immediate Immediate topic middleware handles one safe report" {
+    let topic: Topic<std.sync.Mutex<str>, str, u64, str> = .{
+        subscribers: [1, 2, 3]
+        on_failure: .Some({ trace, report =>
+            trace.with { text => text.push(report.message()) }
+            .Recovered
+        })
+    }
+    let trace = std.sync.Mutex.new("")
+    let result = topic.publish(trace, "private-event") { ctx, id, event =>
+        ctx.with { text => text.push("$id,") }
+        reject(id, event)
+    }
+    let text = trace.into_inner()
+    assert result is .Ok
+    assert text == "1,2,3,Publish failed: 2 of 3 handlers raised an error (positions 1, 3)"
+}
+
+test "empty and successful publications skip failure middleware" {
+    let topic: Topic<(), str, u64, str> = .{
+        subscribers: []
+        on_failure: .Some({ _, _ => assert false; .Propagate })
+    }
+    assert topic.publish((), "empty") { _, _, _ => .Err("unexpected delivery") } is .Ok
+    provide { std.tasks.PoolTasks } {
+        let empty = topic.publish_concurrent((), "empty") { _, _, _ => .Err("unexpected delivery") }
+        assert empty is .Ok
+    }
+    topic.subscribers = [2, 2]
+    let seen = ""
+    let success = topic.publish((), "ok") { _, _, event => seen.push(event); .Ok(()) }
+    assert success is .Ok
+    assert seen == "okok"
+}
+
+test "concurrent middleware propagates every typed failure once after delivery" {
+    let topic: Topic<std.sync.Mutex<str>, str, u64, u64> = .{
+        subscribers: [7, 4, 7]
+        on_failure: .Some({ ctx, _ =>
+            ctx.with { trace => trace.push("done") }
+            .Propagate
+        })
+    }
+    let trace = std.sync.Mutex.new("")
+    let result = provide { std.tasks.PoolTasks } {
+        topic.publish_concurrent(trace, "x") { ctx, id, event =>
+            ctx.with { text => text.push(event) }
+            .Err(id)
+        }
+    }
+    let text = trace.into_inner()
+    assert text == "xxxdone"
+    let .Err(report) = result else { assert false; return }
+    assert report.failures.len() == 3
+    assert report.failures[0].cause == 7
+    assert report.failures[1].cause == 4
+    assert report.failures[2].cause == 7
+    assert report.message() == "Publish failed: 3 of 3 handlers raised an error (positions 1, 2, 3)"
+}

@@ -7,7 +7,10 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-MESSAGING = {"@case.j2.reply", "@case.j2.reject", "@case.j2.nested"}
+MESSAGING = {
+    "@case.j2.reply", "@case.j2.reject", "@case.j2.nested",
+    "@case.j2.publish", "@case.j2.concurrent", "@case.j2.immediate",
+}
 COMPLETE = {
     "@case.host.": "hosting",
     "@case.config.": "configuration",
