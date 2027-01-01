@@ -4,20 +4,25 @@ priv fn base() -> str { "/moon-lander-blood" }
 priv fn repo() -> str { "https://github.com/moonrockz/moon-lander-blood" }
 
 @derive(Copy, Eq)
-priv enum Page { Overview, Quickstart, Hosting, Configuration, Mediator, Coverage }
+priv enum Page { Overview, Quickstart, Reference, Hosting, Configuration, Mediator, Coverage }
 
-priv fn pages() -> Vec<Page> { [Page.Overview, .Quickstart, .Hosting, .Configuration, .Mediator, .Coverage] }
+priv fn navigation() -> Vec<Page> { [Page.Overview, .Quickstart, .Reference, .Coverage] }
+priv fn capabilities() -> Vec<Page> { [Page.Hosting, .Configuration, .Mediator] }
+
+priv fn module_name(page: Page) -> str { "moon_lander.${std.text.ascii_lower_str(page_name(page))}" }
+priv fn guide_url(page: Page) -> str { "${base()}${page.route()}" }
+priv fn api_url(page: Page) -> str { "${base()}/api${page.route()}" }
 
 priv fn Page.route(page: Page) -> str {
     match page {
-        .Overview => "/", .Quickstart => "/quickstart/",
+        .Overview => "/", .Quickstart => "/quickstart/", .Reference => "/api/",
         .Hosting => "/hosting/", .Configuration => "/configuration/", .Mediator => "/mediator/", .Coverage => "/coverage/",
     }
 }
 
 priv fn page_name(page: Page) -> str {
     match page {
-        .Overview => "Overview", .Quickstart => "Quickstart",
+        .Overview => "Overview", .Quickstart => "Quickstart", .Reference => "API reference",
         .Hosting => "Hosting", .Configuration => "Configuration", .Mediator => "Mediator", .Coverage => "Coverage",
     }
 }
@@ -26,6 +31,7 @@ priv fn description(page: Page) -> str {
     match page {
         .Overview => "Host services, resolve settings and dispatch typed requests with explicit effects in Blood.",
         .Quickstart => "Run a hosted CLI, then add Moon-Lander to your own Blood package.",
+        .Reference => "Browse public types, functions and methods by namespace.",
         .Hosting => "Prepare state once per run, start services in order and shut them down in reverse.",
         .Configuration => "Combine defaults, TOML and environment variables and trace each setting to its source.",
         .Mediator => "Check a typed request before it reaches the handler and transform the reply on success.",
@@ -42,6 +48,26 @@ priv fn icon(mut v: web.View<()>, path: str) {
 
 priv fn arrow(mut v: web.View<()>) { icon(mut v, "M4 12h16m-7-7 7 7-7 7") }
 
+priv fn theme_choice(mut v: web.View<()>, name: str, path: str) {
+    v.el("label") { v =>
+        v.attr("title", name)
+        v.el("input", label: name) { v =>
+            v.attr("type", "radio")
+            v.attr("name", "theme")
+            v.attr("value", std.text.ascii_lower_str(name))
+        }
+        icon(mut v, path)
+    }
+}
+
+priv fn theme_picker(mut v: web.View<()>) {
+    v.div(id: "theme", class: "theme-picker", role: "radiogroup", label: "Color theme", hidden: true) { v =>
+        theme_choice(mut v, "Light", "M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0ZM12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5")
+        theme_choice(mut v, "Dark", "M21 14A9 9 0 0 1 10 3a9 9 0 1 0 11 11Z")
+        theme_choice(mut v, "System", "M3 4h18v12H3zM12 16v4m-4 0h8")
+    }
+}
+
 priv fn header(mut v: web.View<()>, current: Page) {
     v.link("#main", class: "skip") { v => v.text("Skip to content") }
     v.header { v =>
@@ -51,28 +77,41 @@ priv fn header(mut v: web.View<()>, current: Page) {
                 v.cls_text("span", "edition", "Blood")
             }
             v.nav(label: "Documentation") { v =>
-                for page in pages() {
+                for page in navigation() {
                     v.link("${base()}${page.route()}") { v =>
                         if page == current { v.attr("aria-current", "page") }
                         v.text(page_name(page))
                     }
                 }
             }
-            v.link(repo(), class: "github", label: "Moon-Lander for Blood on GitHub") { v =>
-                v.text("GitHub")
-                icon(mut v, "M6 18 18 6M6 6h12v12")
+            v.div(class: "header-tools") { v =>
+                theme_picker(mut v)
+                v.link(repo(), class: "github", label: "Moon-Lander for Blood on GitHub") { v =>
+                    v.text("GitHub")
+                    icon(mut v, "M6 18 18 6M6 6h12v12")
+                }
             }
         }
     }
 }
 
-priv fn card(mut v: web.View<()>, page: Page, path: str) {
+priv fn capability_icon(mut v: web.View<()>, page: Page) {
+    let path = match page {
+        .Hosting => "M12 2 1 7l11 5 11-5-11-5ZM2 12l10 5 10-5M2 17l10 5 10-5",
+        .Configuration => "M3 6h4m4 0h10M3 12h10m4 0h4M3 18h4m4 0h10M7 6a2 2 0 1 0 4 0 2 2 0 1 0-4 0m6 6a2 2 0 1 0 4 0 2 2 0 1 0-4 0m-6 6a2 2 0 1 0 4 0 2 2 0 1 0-4 0",
+        .Mediator => "M3 6h3c5 0 7 12 12 12h3m-3-3 3 3-3 3M3 18h3q2 0 4-3m4-6q2-3 4-3h3m-3-3 3 3-3 3",
+        _ => "",
+    }
+    icon(mut v, path)
+}
+
+priv fn card(mut v: web.View<()>, page: Page) {
     v.link("${base()}${page.route()}", class: "card") { v =>
-        icon(mut v, path)
+        capability_icon(mut v, page)
         v.el("h3") { v => v.text(page_name(page)) }
         arrow(mut v)
         v.p { v => v.text(description(page)) }
-        v.code { v => v.text("moon_lander.${std.text.ascii_lower_str(page_name(page))}") }
+        v.code { v => v.text(module_name(page)) }
     }
 }
 
@@ -91,7 +130,7 @@ priv fn overview(mut v: web.View<()>) {
                         v.text("Get started")
                         arrow(mut v)
                     }
-                    v.link("#capabilities", class: "button") { v =>
+                    v.link(guide_url(.Reference), class: "button") { v =>
                         icon(mut v, "M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14")
                         v.text("Explore API")
                     }
@@ -111,49 +150,65 @@ priv fn overview(mut v: web.View<()>) {
             v.link("${base()}/coverage/") { v => v.text("Suite coverage"); arrow(mut v) }
         }
         v.div(class: "cards") { v =>
-            card(mut v, .Hosting, "M12 2 1 7l11 5 11-5-11-5ZM2 12l10 5 10-5M2 17l10 5 10-5")
-            card(mut v, .Configuration, "M3 6h4m4 0h10M3 12h10m4 0h4M3 18h4m4 0h10M7 6a2 2 0 1 0 4 0 2 2 0 1 0-4 0m6 6a2 2 0 1 0 4 0 2 2 0 1 0-4 0m-6 6a2 2 0 1 0 4 0 2 2 0 1 0-4 0")
-            card(mut v, .Mediator, "M3 6h3c5 0 7 12 12 12h3m-3-3 3 3-3 3M3 18h3q2 0 4-3m4-6q2-3 4-3h3m-3-3 3 3-3 3")
+            for page in capabilities() { card(mut v, page) }
         }
     }
 }
 
-priv fn build() -> () needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+priv fn add_page(
+    mut site: web.build.Site, route: str, label: str, summary: str, current: Page,
+    content: (mut web.View<()>) -> (),
+) {
+    let title = if current == .Overview { "Moon-Lander for Blood" } else { "$label · Moon-Lander for Blood" }
+    let canonical = site.canonical(route)
+    let mark = site.url("/lander.svg")
+    let head = web.Head {
+        title, description: summary, canonical,
+        icons: web.Icons { svg: mark },
+        color_scheme: "light dark",
+        styles: [site.url("/style.css")],
+        preload_fonts: [site.url("/space-grotesk.woff2")],
+    }
+    head.more.push(web.Head.Tag.script(site.url("/theme.js"), false))
+    if route == Page.Reference.route() {
+        head.more.push(web.Head.Tag.script(site.url("/search.js")))
+    }
+    site.add_page(route, head) { v =>
+        header(mut v, current)
+        v.main(id: "main") { v => content(mut v) }
+        v.footer { v =>
+            v.div(class: "wrap") { v =>
+                v.link("https://moonrockz.github.io/") { v => v.text("Moonrockz") }
+                v.link("https://github.com/anomalyco/blood-web") { v => v.text("Built with Blood Web") }
+            }
+        }
+    }
+}
+
+priv fn build() -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError, std.Malformed, CatalogError } {
     let site = web.build.Site.for_subpath("dist/moon-lander-blood", base())
     site.origin = "https://moonrockz.github.io"
     site.clean = true
     site.public_dir = "public"
-    for page in pages() {
-        let example = match page {
-            .Hosting | .Configuration | .Mediator => {
-                let name = std.text.ascii_lower_str(page_name(page))
-                std.sys.Fs.read_text("../examples/quickstart/$name.blood")?
-            },
-            _ => "",
-        }
-        let title = if page == .Overview { "Moon-Lander for Blood" } else { "${page_name(page)} · Moon-Lander for Blood" }
-        let summary = description(page)
-        let canonical = site.canonical(page.route())
-        let mark = site.url("/lander.svg")
-        let head = web.Head {
-            title, description: summary, canonical,
-            icons: web.Icons { svg: mark },
-            color_scheme: "dark", theme_color: "#090e20",
-            styles: [site.url("/style.css")],
-            preload_fonts: [site.url("/space-grotesk.woff2")],
-        }
-        site.add_page(page.route(), head) { v =>
-            header(mut v, page)
-            v.main(id: "main") { v =>
-                if page == .Overview { overview(mut v) }
-                else { guide(mut v, page, example) }
+    let modules = catalog()?
+    for page in navigation() {
+        add_page(mut site, page.route(), page_name(page), description(page), page) { v =>
+            match page {
+                .Overview => overview(mut v),
+                .Reference => reference_index(mut v, modules),
+                _ => guide(mut v, page, ""),
             }
-            v.footer { v =>
-                v.div(class: "wrap") { v =>
-                    v.link("https://moonrockz.github.io/") { v => v.text("Moonrockz") }
-                    v.link("https://github.com/anomalyco/blood-web") { v => v.text("Built with Blood Web") }
-                }
-            }
+        }
+    }
+    for mod in modules {
+        let page = mod.page
+        let name = std.text.ascii_lower_str(page_name(page))
+        let example = std.sys.Fs.read_text("../examples/quickstart/$name.blood")?
+        add_page(mut site, page.route(), page_name(page), description(page), page) { v =>
+            guide(mut v, page, example)
+        }
+        add_page(mut site, "/api${page.route()}", "${module_name(page)} · API reference", description(page), .Reference) { v =>
+            reference_page(mut v, mod)
         }
     }
     let report = site.build()?
@@ -163,6 +218,7 @@ priv fn build() -> () needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoErro
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         try { build()? } catch {
+            CatalogError { message } => { std.sys.Stdio.eprintln(message); return 1 },
             _ => {
                 std.sys.Stdio.eprintln("Site build failed. Check example paths, UTF-8 and output permissions.")
                 return 1

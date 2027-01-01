@@ -1,0 +1,193 @@
+namespace lander_docs
+
+// Keep navigation order and usage advice here. Blood supplies the API names,
+// signatures and source paths, including effects and failure types.
+priv struct Topic {
+    priv title: str
+    priv entries: Vec<(str, str)>
+}
+
+priv fn topics(page: Page) -> Vec<Topic> {
+    match page {
+        .Hosting => [
+            Topic { title: "Build a service plan", entries: [
+                ("Host", "A reusable plan. T identifies the kind of service to pass to each hook. Use () for a single implementation or an enum for several."),
+                ("Host.new", "Create an empty plan. A host with no registered services can still prepare state and run a command."),
+                ("Host.add", "Register a service and choose its phases. Names must start with an ASCII letter and can contain letters, digits, underscores, hyphens and dots. Registration preserves insertion order."),
+                ("Phase", "Starting, Start and Started visit services in registration order. Stopping, Stop and Stopped visit eligible services in reverse order."),
+                ("RegistrationError", "Registration rejects invalid names and case-insensitive duplicates. Duplicate carries both spellings. Reserved device names, trailing dots and names over 128 bytes are invalid."),
+            ] },
+            Topic { title: "Run and observe", entries: [
+                ("Host.run", "Prepare fresh state, observe lifetime events, run service hooks and execute one command. Failed preparation skips startup and the command. Hook and command errors are returned as values so shutdown can finish."),
+                ("Run", "The services field holds the shared state for this invocation. Observers, hooks and the command see the same state."),
+                ("Event", "Started signals readiness. Stopping precedes cleanup and Stopped follows it. These events belong to the entire run."),
+                ("Run.on", "Attach a noncapturing listener to a lifetime event. Registering after the event fires invokes the listener immediately."),
+                ("Run.reason", "Read the first cause of shutdown. Returns None while the run has no stop reason."),
+                ("Run.request_stop", "Request cooperative shutdown. Only the first request can choose an exit code. Passing None preserves the current code."),
+                ("Run.set_exit_code", "Select an application exit code without stopping. A recorded failure takes precedence over this code."),
+            ] },
+            Topic { title: "Inspect the outcome", entries: [
+                ("Outcome", "Read the final services, stop reason, ordered failures and exit code. The host returns no services if preparation failed."),
+                ("StopReason", "The first cause is retained even when a later cleanup hook fails. Inspect failures as well as the reason."),
+                ("Failure", "Pairs the stage that failed with the error returned by application code. A run can report multiple failures."),
+                ("Stage", "Identify the preparation step, the command or the name and phase of a service hook."),
+                ("HostError", "Usage and Configuration select exit code 2. Other failures select 1. A successful run keeps the application code."),
+            ] },
+        ],
+        .Configuration => [
+            Topic { title: "Choose inputs", entries: [
+                ("Options", "Set app to a name containing ASCII letters, digits, hyphens or underscores. The defaults field takes inline TOML and defaults to empty text. The file field defaults to None."),
+                ("load", "Read the optional <app>.toml and the environment through the caller’s Fs and Env effects. Selecting an explicit path replaces the implicit file and makes the selected file mandatory."),
+                ("resolve", "Resolve captured TOML contents and environment pairs without I/O. Pass None for an absent primary file. Environment overrides take priority over the selected file, then defaults."),
+            ] },
+            Topic { title: "Read settings", entries: [
+                ("Snapshot", "An owned result of resolution. Lookups read the captured values and never consult the environment again."),
+                ("Snapshot.lookup", "Read a leaf by dotted path, such as server.port. A missing path or a table returns None."),
+                ("Snapshot.at", "Pass literal path segments to address keys that contain dots. A single segment named server.port is different from two segments named server and port."),
+                ("Setting", "Inspect the typed value and the source that supplied it. Sibling leaves can have different sources."),
+                ("Value", "Match the value before using it. Arrays replace a subtree as a unit. JSON numbers outside the signed integer representation keep their original spelling."),
+                ("Source", "The winning layer of a leaf. File retains the selected path and Environment retains the original variable name."),
+                ("Source.label", "Get a display label for diagnostics or command output. Defaults displays as defaults."),
+            ] },
+            Topic { title: "Handle errors", entries: [
+                ("Error", "Distinguish invalid inputs, missing and unreadable files, parse failures and invalid variable paths. InvalidToml carries the source, line and column."),
+                ("Error.message", "Format a diagnostic that identifies the failing input without including the setting value."),
+            ] },
+        ],
+        .Mediator => [
+            Topic { title: "Dispatch a request", entries: [
+                ("send", "Pass a context, a request, an ordered list of layers and an inline handler. The handler runs once on acceptance and retains the caller’s effects. Its failures propagate unchanged."),
+                ("Middleware", "Before hooks run in list order. After hooks edit a successful reply in reverse order. Both are optional and noncapturing. Pass per-call data through the context."),
+                ("Rejected", "Return a reason from a before hook to stop all later checks and skip the handler. Neither rejection nor handler failure runs after hooks."),
+            ] },
+        ],
+        _ => [],
+    }
+}
+
+@derive(std.Json)
+priv struct Declaration {
+    priv name: str
+    priv kind: str
+    priv visibility: str
+    priv file: str
+    priv sig: str
+}
+
+@derive(std.Json)
+priv struct Outline { priv sigs: Vec<Declaration> }
+
+priv struct Symbol {
+    priv name: str
+    priv kind: str
+    priv signature: str
+    priv file: str
+    priv note: str
+}
+
+priv struct Group { priv title: str, priv symbols: Vec<Symbol> }
+priv struct Module { priv page: Page, priv groups: Vec<Group> }
+priv struct CatalogError { priv message: str }
+
+@derive(std.Json)
+priv struct TypeDoc { priv name: str, priv text: str }
+
+@derive(std.Json)
+priv struct TypeDocs { priv items: Vec<TypeDoc> }
+
+priv fn inspect(move args: Vec<str>) -> str needs { std.sys.Process } fails { CatalogError } {
+    let cmd = std.sys.command("blood")
+    cmd.cwd = ".."
+    cmd.args = move args
+    let output = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { output } => {
+            let detail = if output.stderr.is_empty() { output.stdout.clone() } else { output.stderr.clone() }
+            fail CatalogError { message: "Blood API inspection failed. $detail" }
+        },
+        _ => fail CatalogError { message: "Cannot run blood. Check PATH and the root package cache." },
+    }
+    output.stdout.clone()
+}
+
+// Blood 0.0.28 marks private fields in the formatted Members section only.
+// The member_docs JSON array also includes private fields without visibility.
+priv fn type_signature(d: Declaration, docs: TypeDocs, prefix: str) -> str {
+    let sig = d.sig.replace(prefix, "")
+    for item in docs.items {
+        if item.name != d.name { continue }
+        let .Ok(parts) = try item.text.split_once("\nMembers:\n") else { return sig }
+        let members: Vec<str> = []
+        for line in parts.after.split("\n") {
+            if !line.starts_with("  ") || line.starts_with("  priv ") { continue }
+            let member = line.trim().replace(prefix, "")
+            if d.kind == "struct" { members.push("    pub $member") }
+            else { members.push("    $member,") }
+        }
+        if !members.is_empty() {
+            let body = std.text.join(members, "\n")
+            return "$sig {\n$body\n}"
+        }
+    }
+    sig
+}
+
+// Restore line breaks before named parameters while keeping nested types intact.
+priv fn function_signature(sig: str) -> str {
+    if sig.len() <= 84 { return sig.clone() }
+    let .Ok(parts) = try sig.split_once("(") else { return sig.clone() }
+    let .Ok(args) = try parts.after.rsplit_once(")") else { return sig.clone() }
+    let result = "${parts.before}("
+    let first = true
+    for part in args.before.trim().split(", ") {
+        if !first { result.push(",") }
+        if first || part.contains(": ") { result.push("\n    ") }
+        else { result.push(" ") }
+        result.push(part)
+        first = false
+    }
+    "$result\n)${args.after}"
+}
+
+priv fn catalog() -> Vec<Module> needs { std.sys.Process } fails { CatalogError } {
+    let raw = inspect(["--frozen", "--json", "map", "moon_lander.*", "--sig"])?
+    let outline = std.json.decode<Outline>(raw) catch {
+        _ => fail CatalogError { message: "Cannot decode Blood’s public API map." },
+    }
+    let declarations = outline.sigs.clone()
+    declarations.retain { d => d.visibility == "pub" && d.kind != "impl" }
+    let args: Vec<str> = ["--frozen", "--json", "show", "--sig", "--docs"]
+    for d in declarations {
+        if d.kind == "enum" || d.kind == "struct" { args.push(d.name.clone()) }
+    }
+    let docs = std.json.decode<TypeDocs>(inspect(move args)?) catch {
+        _ => fail CatalogError { message: "Cannot decode Blood’s type documentation." },
+    }
+    let modules: Vec<Module> = []
+    for page in capabilities() {
+        let groups: Vec<Group> = []
+        let prefix = "${module_name(page)}."
+        for topic in topics(page) {
+            let symbols: Vec<Symbol> = []
+            for (name, note) in topic.entries {
+                let full = "$prefix$name"
+                let index = 0u64
+                while index < declarations.len() && declarations[index].name != full { index = index + 1 }
+                let .Some(d) = declarations.try_remove(index) else {
+                    fail CatalogError { message: "Unknown or duplicate reference entry $full" }
+                }
+                let signature = if d.kind == "fn" { function_signature(d.sig.replace(prefix, "")) }
+                    else { type_signature(d, docs, prefix) }
+                symbols.push(Symbol {
+                    name: name.clone(), kind: d.kind.clone(), note: note.clone(),
+                    signature, file: d.file.clone(),
+                })
+            }
+            groups.push(Group { title: topic.title.clone(), symbols })
+        }
+        modules.push(Module { page, groups })
+    }
+    if !declarations.is_empty() {
+        fail CatalogError { message: "Add ${declarations[0].name} to the API reference." }
+    }
+    modules
+}

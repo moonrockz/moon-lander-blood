@@ -3,16 +3,25 @@
 The [builder](builder/main.blood) renders a static site with
 [Blood Web](https://github.com/anomalyco/blood-web/tree/e0bcb2ca9cf91076653179434d17bd2b7ecc718e).
 Its [workspace](workspace.blood) pins Blood 0.0.28 and its
-[lock file](package.lock) pins the web packages separately from the framework.
+[lock file](package.lock) pins the web and syntax packages separately from the framework.
 Only pages with copy buttons load the Blood Web tap runtime.
+The [highlighter](builder/highlight.blood) uses Blood's syntax lexer at build
+time for examples, shell commands and API declarations. Copy buttons use the
+original source text.
+
+The site follows the system color scheme by default. The three-way toggle
+in the header saves Light, Dark or System in local storage when available. Without
+JavaScript, the site follows the system and keeps the highlighted code,
+complete API index and per-symbol links. Filtering requires JavaScript.
 
 ## Build locally
 
 From the repository root with Git, mise and Python 3.10+ available, run
 
 ```sh
-cd site
 blood_local() { mise x github:anomalyco/blood@0.0.28 -- blood "$@"; }
+blood_local pkg fetch
+cd site
 blood_local pkg fetch
 blood_local --frozen check
 blood_local --frozen lint
@@ -20,16 +29,29 @@ blood_local --frozen run lander_docs.main
 python3 check.py
 ```
 
-Run `pkg fetch` first to populate the local cache from the committed lock
-file. Frozen commands require those packages to be present. CI checks that
-fetching leaves the lock file unchanged.
+Fetch both workspaces so the compiler can inspect the library and build
+the site using their respective lock files. The builder uses the Process
+effect to run `blood` from PATH in the root workspace. The mise command
+above puts the pinned compiler on PATH for the build.
 
 The build replaces `dist/moon-lander-blood/`. Serve its parent directory
 to keep the project path intact, for example with
 `python3 -m http.server --bind 127.0.0.1 --directory dist 8000`.
-Open [the overview](http://127.0.0.1:8000/moon-lander-blood/).
+Open [the overview](http://127.0.0.1:8000/moon-lander-blood/) or the
+[API reference](http://127.0.0.1:8000/moon-lander-blood/api/).
 
-## Maintain the guides
+## Maintain the reference and guides
+
+The [catalog](builder/catalog.blood) groups public declarations by task.
+It uses `blood map --sig` and `blood show --sig --docs` for signatures,
+fields and variants. The builder rejects missing, duplicate and unknown
+symbol entries. Add a short usage note to the appropriate topic when
+you introduce a public symbol. Keep the name unchanged in the catalog
+so links like `/api/hosting/#Host.run` remain stable.
+
+The [reference views](builder/reference.blood) use the same catalog for
+the search index, namespace pages and local navigation. Search with
+`/`, open a result with Enter and clear the query with Escape.
 
 Add tested examples to [examples/quickstart](../examples/quickstart) and load
 their source from the builder. Update the [guides](builder/guides.blood)

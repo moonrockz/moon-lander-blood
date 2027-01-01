@@ -1,0 +1,121 @@
+namespace lander_docs
+
+priv fn symbol_kind(symbol: Symbol) -> str {
+    if symbol.kind == "fn" && symbol.name.contains(".") { return "method" }
+    symbol.kind.clone()
+}
+
+priv fn reference_index(mut v: web.View<()>, modules: [Module]) {
+    v.div(class: "wrap reference") { v =>
+        v.div(class: "reference-intro") { v =>
+            v.div { v =>
+                v.cls_text("p", "eyebrow", "moon_lander  /  v0.3.0")
+                v.h1 { v => v.text("API reference") }
+                v.p { v => v.text(description(.Reference)) }
+            }
+            v.div(class: "search", hidden: true) { v =>
+                v.el("label") { v =>
+                    icon(mut v, "M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0Zm-2 5 6 6")
+                    v.el("input", id: "query", label: "Search API symbols") { v =>
+                        v.attr("type", "search")
+                        v.attr("placeholder", "Search symbols or namespaces")
+                        v.attr("autocomplete", "off")
+                        v.attr("spellcheck", "false")
+                    }
+                    v.el("kbd") { v => v.text("/") }
+                }
+                v.el("span", id: "results", role: "status") { _ => () }
+            }
+        }
+        v.div(class: "namespace-links") { v =>
+            for mod in modules {
+                v.link(api_url(mod.page)) { v => v.text(page_name(mod.page)) }
+            }
+        }
+        v.div(class: "namespaces") { v =>
+            for mod in modules {
+                let page = mod.page
+                v.section(class: "namespace") { v =>
+                    v.h2 { v =>
+                        v.link(api_url(page)) { v =>
+                            capability_icon(mut v, page)
+                            v.text(page_name(page))
+                            arrow(mut v)
+                        }
+                    }
+                    v.cls_text("code", "qualified", module_name(page))
+                    for group in mod.groups {
+                        v.div(class: "topic") { v =>
+                            v.h3 { v => v.text(group.title) }
+                            for symbol in group.symbols {
+                                let kind = symbol_kind(symbol)
+                                v.link("${api_url(page)}#${symbol.name}", class: "result") { v =>
+                                    v.attr("data-search", "${module_name(page)}.${symbol.name} $kind ${group.title} ${symbol.note} ${symbol.signature}")
+                                    v.code { v => v.text(symbol.name) }
+                                    v.cls_text("span", "kind $kind", kind)
+                                }
+                            }
+                        }
+                    }
+                    v.link(guide_url(page), class: "example-link") { v => v.text("${page_name(page)} example"); arrow(mut v) }
+                }
+            }
+        }
+    }
+}
+
+priv fn symbol_list(mut v: web.View<()>, module: Module) {
+    for group in module.groups {
+        v.cls_text("p", "topic-label", group.title)
+        for symbol in group.symbols {
+            v.link("#${symbol.name}") { v => v.code { v => v.text(symbol.name) } }
+        }
+    }
+}
+
+priv fn reference_page(mut v: web.View<()>, module: Module) {
+    let page = module.page
+    v.div(class: "wrap api-layout") { v =>
+        v.el("aside", class: "symbol-list", label: "On this page") { v =>
+            v.link(guide_url(.Reference), class: "return") { v => v.text("← All symbols") }
+            for item in capabilities() {
+                v.link(api_url(item), class: "module-link") { v =>
+                    if item == page { v.attr("aria-current", "page") }
+                    v.text(page_name(item))
+                }
+            }
+            symbol_list(mut v, module)
+        }
+        v.div(class: "api-content") { v =>
+            v.link(guide_url(.Reference), class: "breadcrumb") { v => v.text("← API reference") }
+            v.h1 { v => v.text(page_name(page)) }
+            v.cls_text("code", "qualified", module_name(page))
+            v.cls_text("p", "lead", description(page))
+            v.link(guide_url(page), class: "example-link") { v => v.text("View the ${page_name(page)} example"); arrow(mut v) }
+            v.el("details", class: "mobile-index") { v =>
+                v.el("summary") { v => v.text("On this page") }
+                symbol_list(mut v, module)
+            }
+            for group in module.groups {
+                v.section(class: "api-group") { v =>
+                    v.h2 { v => v.text(group.title) }
+                    for symbol in group.symbols {
+                        let kind = symbol_kind(symbol)
+                        v.el("article", id: symbol.name, class: "symbol") { v =>
+                            v.div(class: "symbol-head") { v =>
+                                v.h3 { v =>
+                                    v.link("#${symbol.name}") { v => v.text(symbol.name) }
+                                }
+                                v.cls_text("span", "kind $kind", kind)
+                                v.link("${repo()}/blob/main/${symbol.file}", class: "source") { v => v.text("Source ↗") }
+                            }
+                            v.p { v => v.text(symbol.note) }
+                            code_block(mut v, symbol.signature, "blood")
+                        }
+                    }
+                }
+            }
+            v.link("#main", class: "example-link") { v => v.text("Back to top ↑") }
+        }
+    }
+}

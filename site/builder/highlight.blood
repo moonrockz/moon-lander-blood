@@ -1,0 +1,40 @@
+namespace lander_docs
+
+priv fn token_class(tone: syntax.Tone) -> str {
+    match tone {
+        .Keyword => "tok-keyword",
+        .StringLit => "tok-string",
+        .Comment => "tok-comment",
+        .Number | .Constant => "tok-literal",
+        .Type => "tok-type",
+        .Function => "tok-function",
+        .Property | .Parameter | .Variable => "tok-name",
+        _ => "",
+    }
+}
+
+priv fn code_block(mut v: web.View<()>, source: str, language: str) {
+    v.pre { v =>
+        let language_class = "language-$language"
+        v.code(class: language_class) { v =>
+            let lexer = syntax.start(language)
+            let spans: Vec<syntax.Span> = []
+            let first = true
+            for line in source.split("\n") {
+                if !first { v.text("\n") }
+                first = false
+                syntax.lex_line(mut lexer, line, mut spans)
+                for span in spans {
+                    let token = line[span.start..span.end]
+                    let class = token_class(span.tone)
+                    // Shell commands and their unquoted arguments share a lexer tone.
+                    if language == "shell" && class == "tok-name" {
+                        class = if span.start == 0 { "tok-command" } else { "" }
+                    }
+                    if class == "" { v.text(token) }
+                    else { v.cls_text("span", class, token) }
+                }
+            }
+        }
+    }
+}
