@@ -24,13 +24,13 @@ priv fn entry(mut v: web.View<()>, symbol: str, detail: str) {
 priv fn quickstart(mut v: web.View<()>) {
     v.h2 { v => v.text("Run the compare command") }
     v.p { v => v.text("With Git and mise installed, clone the repository. The shell function selects Blood 0.0.28 for this session.") }
-    snippet(mut v, "Shell", "git clone ${repo()}.git\ncd moon-lander-blood\nblood_local() { mise x github:anomalyco/blood@0.0.28 -- blood \"$@\"; }\nblood_local test\nblood_local run impact.main -- compare examples/impact/harbor Bot 'Human agent'")
+    snippet(mut v, "Shell", "git clone ${repo()}.git\ncd moon-lander-blood\nblood_local() { mise x github:anomalyco/blood@0.0.28 -- blood \"$@\"; }\nblood_local pkg fetch\nblood_local test\nblood_local run impact.main -- compare examples/impact/harbor Bot 'Human agent'")
     v.p { v => v.text("Both labels share First reply time. Only Human agent lists First human reply time. Add --json for a structured report.") }
     v.link("${repo()}/blob/main/examples/impact/main.blood") { v => v.text("Read the impact application") }
     v.h2 { v => v.text("Add the library") }
     v.p { v => v.text("In your own Blood package, add the single dependency below. Commit the generated lock file to pin the revision. Your application supplies any effects for commands and service hooks.") }
     snippet(mut v, "Shell", "blood_local pkg add ${repo()}.git --branch main --path pkg/moon_lander")
-    v.p { v => v.text("Copy a test from Hosting or Mediator into your package, change the namespace to your package name and run blood_local --frozen test.") }
+    v.p { v => v.text("Copy a test from Hosting, Configuration or Mediator into your package, change the namespace to your package name and run blood_local --frozen test.") }
     v.h2 { v => v.text("Upgrade from 0.1.0") }
     v.p { v => v.text("Version 0.2.0 moves the public names into two namespaces. Keep the same package path and update the dependency pin and call sites together.") }
     entry(mut v, "moon_lander.hosting", "Move all host types here, including Host, Run, Outcome, Phase and HostError. Calls on an existing host stay the same.")
@@ -52,6 +52,28 @@ priv fn hosting(mut v: web.View<()>, source: str) {
     entry(mut v, "Failure · Stage · HostError", "A failure pairs its stage (Prepare, Hook or Command) with an error. Usage and Configuration select exit code 2. Other failures select 1.")
 }
 
+priv fn configuration(mut v: web.View<()>, source: str) {
+    v.h2 { v => v.text("Find the winning value") }
+    v.p { v => v.text("The API server starts with a default port of 80. The file sets the port to 8080 and enables TLS. An environment variable changes only the port to 8443. Both settings retain their own sources.") }
+    snippet(mut v, "configuration.blood", source)
+    v.h2 { v => v.text("Load settings during host preparation") }
+    v.p { v => v.text("From the repository root, try the greeting example with Blood 0.0.28. The host prepares the greeting once. A missing selected file or a non-text name stops the run before the command prints anything.") }
+    snippet(mut v, "Shell", "blood run hello.main\nblood run hello.main -- examples/hello/hello.toml\nHELLO_GREETING__NAME=Ada blood run hello.main -- examples/hello/hello.toml")
+    v.p { v => v.text("With no project file or existing overrides, the three runs print world, Grace and Ada. Each greeting names the source that supplied it.") }
+    v.link("${repo()}/blob/main/examples/hello/main.blood") { v => v.text("Read the hosted greeting example") }
+    v.h2 { v => v.text("Public API") }
+    entry(mut v, "Options", "Set app, optional inline TOML defaults and an optional file path. The app name uses ASCII letters, digits, hyphens and underscores.")
+    entry(mut v, "resolve(options, primary, env)", "Supply optional file contents and a list of variable name and value pairs. This function reads no process state.")
+    entry(mut v, "load(options)", "Supply the Fs and Env effects. The loader reads the optional <app>.toml in the working directory. Selecting a .toml path replaces that file and makes the selected file mandatory.")
+    entry(mut v, "Snapshot.lookup · Snapshot.at", "Look up a leaf by dotted path or by literal segments for keys containing dots. A missing leaf returns None.")
+    entry(mut v, "Setting · Value · Source", "Inspect the value and its origin. Defaults, File(path) and Environment(name) distinguish the three layers. Use source.label() for display. An object can contain leaves from different sources.")
+    entry(mut v, "Error", "Handle InvalidApp, UnsupportedFile, MissingFile, UnreadableFile, InvalidToml or InvalidVariable. Use error.message() for a diagnostic that omits values. Parse errors include the source, line and column.")
+    v.h2 { v => v.text("Environment overrides") }
+    v.p { v => v.text("For my-tool, MY_TOOL_SERVER__PORT targets server.port. Matching ignores ASCII case. Double underscores separate up to 128 segments. A single underscore inside a segment stays in the key.") }
+    v.p { v => v.text("Deeper paths apply first. A parent JSON object merges its fields and preserves untouched siblings. A scalar or array replaces the subtree. Null object members supply no override.") }
+    v.p { v => v.text("Boolean words and signed 64-bit integers become typed values. JSON objects and arrays must start at the first character. A leading space keeps an array literal as text.") }
+}
+
 priv fn mediator(mut v: web.View<()>, source: str) {
     v.h2 { v => v.text("Reject an empty parcel") }
     v.p { v => v.text("The context is the unit price. The request is an item count. The policy rejects zero items and the counter proves the handler never ran.") }
@@ -63,21 +85,22 @@ priv fn mediator(mut v: web.View<()>, source: str) {
 }
 
 priv fn coverage(mut v: web.View<()>) {
-    v.h2 { v => v.text("11 of 58 suite cases") }
+    v.h2 { v => v.text("20 of 58 suite cases") }
     v.p { v => v.text("The suite defines the portable contracts. The Blood check matches each supported case ID and scenario name to a passing native test at the locked suite revision.") }
     entry(mut v, "moon_lander.hosting", "All eight @case.host.* scenarios cover registration, lifecycle order, preparation, reuse, late listeners, stop requests, partial startup and failures.")
+    entry(mut v, "moon_lander.configuration", "All nine @case.config.* scenarios cover file selection, provenance, environment priority, overlapping paths and arrays.")
     entry(mut v, "moon_lander.mediator", "Three messaging scenarios pass — @case.j2.reply, @case.j2.reject and @case.j2.nested.")
     v.h2 { v => v.text("Remaining work") }
-    v.p { v => v.text("The 47 remaining scenarios include configuration and profiles, diagnostics, logging, deadlines, cancellation, publication, actors and eventing. The current host is synchronous and uses ASCII service identifiers.") }
+    v.p { v => v.text("The 38 remaining scenarios include typed binding, profiles, diagnostics, logging, deadlines, cancellation, publication, actors and eventing. The current host is synchronous and uses ASCII service identifiers.") }
     v.link("${repo()}/blob/main/docs/coverage.md") { v => v.text("Reproduce the coverage check") }
     v.h2 { v => v.text("Shared requirements") }
     v.p { v => v.text("Use the Moon-Lander Suite for the hosting model, capability contracts and scenarios across language bindings.") }
     v.link("https://github.com/moonrockz/moon-lander-suite") { v => v.text("Open the Moon-Lander Suite") }
 }
 
-priv fn guide(mut v: web.View<()>, page: Page, host: str, dispatch: str) {
+priv fn guide(mut v: web.View<()>, page: Page, example: str) {
     let label = match page {
-        .Hosting => "moon_lander.hosting", .Mediator => "moon_lander.mediator",
+        .Hosting => "moon_lander.hosting", .Configuration => "moon_lander.configuration", .Mediator => "moon_lander.mediator",
         .Coverage => "Suite conformance", _ => "Getting started",
     }
     v.el("article", class: "wrap") { v =>
@@ -85,8 +108,9 @@ priv fn guide(mut v: web.View<()>, page: Page, host: str, dispatch: str) {
         v.h1 { v => v.text(page_name(page)) }
         v.cls_text("p", "lead", description(page))
         match page {
-            .Quickstart => quickstart(mut v), .Hosting => hosting(mut v, host),
-            .Mediator => mediator(mut v, dispatch), .Coverage => coverage(mut v), .Overview => (),
+            .Quickstart => quickstart(mut v), .Hosting => hosting(mut v, example),
+            .Configuration => configuration(mut v, example),
+            .Mediator => mediator(mut v, example), .Coverage => coverage(mut v), .Overview => (),
         }
         v.link("${base()}/#capabilities", class: "button") { v => v.text("All capabilities"); arrow(mut v) }
     }

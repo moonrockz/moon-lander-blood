@@ -4,29 +4,30 @@ priv fn base() -> str { "/moon-lander-blood" }
 priv fn repo() -> str { "https://github.com/moonrockz/moon-lander-blood" }
 
 @derive(Copy, Eq)
-priv enum Page { Overview, Quickstart, Hosting, Mediator, Coverage }
+priv enum Page { Overview, Quickstart, Hosting, Configuration, Mediator, Coverage }
 
-priv fn pages() -> Vec<Page> { [Page.Overview, .Quickstart, .Hosting, .Mediator, .Coverage] }
+priv fn pages() -> Vec<Page> { [Page.Overview, .Quickstart, .Hosting, .Configuration, .Mediator, .Coverage] }
 
 priv fn Page.route(page: Page) -> str {
     match page {
         .Overview => "/", .Quickstart => "/quickstart/",
-        .Hosting => "/hosting/", .Mediator => "/mediator/", .Coverage => "/coverage/",
+        .Hosting => "/hosting/", .Configuration => "/configuration/", .Mediator => "/mediator/", .Coverage => "/coverage/",
     }
 }
 
 priv fn page_name(page: Page) -> str {
     match page {
         .Overview => "Overview", .Quickstart => "Quickstart",
-        .Hosting => "Hosting", .Mediator => "Mediator", .Coverage => "Coverage",
+        .Hosting => "Hosting", .Configuration => "Configuration", .Mediator => "Mediator", .Coverage => "Coverage",
     }
 }
 
 priv fn description(page: Page) -> str {
     match page {
-        .Overview => "Build Blood applications with a predictable service lifecycle, typed requests and explicit effects.",
+        .Overview => "Host services, resolve settings and dispatch typed requests with explicit effects in Blood.",
         .Quickstart => "Run a hosted CLI, then add Moon-Lander to your own Blood package.",
         .Hosting => "Prepare state once per run, start services in order and shut them down in reverse.",
+        .Configuration => "Combine defaults, TOML and environment variables and trace each setting to its source.",
         .Mediator => "Check a typed request before it reaches the handler and transform the reply on success.",
         .Coverage => "See which portable Moon-Lander scenarios the Blood binding passes and which capabilities are still missing.",
     }
@@ -79,7 +80,7 @@ priv fn overview(mut v: web.View<()>) {
     v.section(class: "sky") { v =>
         v.div(class: "wrap hero") { v =>
             v.div(class: "intro") { v =>
-                v.cls_text("p", "eyebrow", "Moonrockz  /  v0.2.0")
+                v.cls_text("p", "eyebrow", "Moonrockz  /  v0.3.0")
                 v.h1 { v =>
                     v.text("Moon-Lander ")
                     v.cls_text("span", "accent", "for Blood")
@@ -111,6 +112,7 @@ priv fn overview(mut v: web.View<()>) {
         }
         v.div(class: "cards") { v =>
             card(mut v, .Hosting, "M12 2 1 7l11 5 11-5-11-5ZM2 12l10 5 10-5M2 17l10 5 10-5")
+            card(mut v, .Configuration, "M3 6h4m4 0h10M3 12h10m4 0h4M3 18h4m4 0h10M7 6a2 2 0 1 0 4 0 2 2 0 1 0-4 0m6 6a2 2 0 1 0 4 0 2 2 0 1 0-4 0m-6 6a2 2 0 1 0 4 0 2 2 0 1 0-4 0")
             card(mut v, .Mediator, "M3 6h3c5 0 7 12 12 12h3m-3-3 3 3-3 3M3 18h3q2 0 4-3m4-6q2-3 4-3h3m-3-3 3 3-3 3")
         }
     }
@@ -121,9 +123,14 @@ priv fn build() -> () needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoErro
     site.origin = "https://moonrockz.github.io"
     site.clean = true
     site.public_dir = "public"
-    let host = std.sys.Fs.read_text("../examples/quickstart/hosting.blood")?
-    let dispatch = std.sys.Fs.read_text("../examples/quickstart/mediator.blood")?
     for page in pages() {
+        let example = match page {
+            .Hosting | .Configuration | .Mediator => {
+                let name = std.text.ascii_lower_str(page_name(page))
+                std.sys.Fs.read_text("../examples/quickstart/$name.blood")?
+            },
+            _ => "",
+        }
         let title = if page == .Overview { "Moon-Lander for Blood" } else { "${page_name(page)} · Moon-Lander for Blood" }
         let summary = description(page)
         let canonical = site.canonical(page.route())
@@ -139,7 +146,7 @@ priv fn build() -> () needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoErro
             header(mut v, page)
             v.main(id: "main") { v =>
                 if page == .Overview { overview(mut v) }
-                else { guide(mut v, page, host, dispatch) }
+                else { guide(mut v, page, example) }
             }
             v.footer { v =>
                 v.div(class: "wrap") { v =>

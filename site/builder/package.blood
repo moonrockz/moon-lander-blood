@@ -1,6 +1,6 @@
 Package {
     name: "lander_docs"
-    version: "0.2.0"
+    version: "0.3.0"
     entry: "lander_docs.main"
     caps: [.Fs, .Stdio]
     deps: [

@@ -1,17 +1,19 @@
 # Moon-Lander for Blood
 
-`moon_lander` 0.2.0 provides a typed application host and request dispatch.
+`moon_lander` 0.3.0 provides a typed application host, configuration
+with per-setting sources and request dispatch.
 The [Moon-Lander Suite](https://github.com/moonrockz/moon-lander-suite)
 owns the hosting model in `kb/hosting.md`, the portable requirements in
-`kb/contracts.md` and the scenarios in `conformance/kit/hosting.feature`.
+`kb/contracts.md` and the scenarios in `conformance/kit/`.
 Use the revision in [suite.lock](conformance/suite.lock) for this binding.
 
-The [Blood library](pkg/moon_lander) has no host capabilities or package
-dependencies. Your application supplies the effects used by hooks and commands.
+The [Blood library](pkg/moon_lander) grants itself no host capabilities.
+It uses Blood's pure `toml` package. Your application supplies the effects
+used by file loading, hooks and commands.
 
 The [documentation site](https://moonrockz.github.io/moon-lander-blood/)
 includes a quickstart, API guides and a summary of suite coverage. The
-examples on the Hosting and Mediator pages run as part of the workspace
+examples on all three API pages run as part of the workspace
 tests. See the [Blood Web build instructions](site/README.md) to run it locally.
 
 ## Find a capability
@@ -22,10 +24,11 @@ namespace, a matching source directory and tests alongside its implementation.
 | Namespace | Start here | Example |
 | --- | --- | --- |
 | [`moon_lander.hosting`](pkg/moon_lander/hosting) | `Host.new`, `Host.add`, `Host.run` | [Prepare and share state](examples/quickstart/hosting.blood) |
+| [`moon_lander.configuration`](pkg/moon_lander/configuration) | `Options`, `resolve`, `load`, `Snapshot.lookup` | [Trace a port override](examples/quickstart/configuration.blood) |
 | [`moon_lander.mediator`](pkg/moon_lander/mediator) | `send`, `Middleware`, `Rejected` | [Reject before dispatch](examples/quickstart/mediator.blood) |
 
 Use `blood map 'moon_lander.*' --sig` from the workspace to browse the API.
-Narrow the pattern to `'moon_lander.hosting.*'` or `'moon_lander.mediator.*'`.
+Narrow the pattern to a namespace such as `'moon_lander.configuration.*'`.
 Add a namespace when its first capability ships. Keep shared requirements
 and pending features in the suite.
 
@@ -58,16 +61,53 @@ request and flush the finished report from an output service.
    caller. Each failure identifies its stage. `outcome.services` returns
    the final state when preparation succeeded.
 
-## Run the example
+## Run the examples
 
 The workspace pins Blood 0.0.28. Run these commands from the repository root
 with mise available. The shell function lasts for the current session.
 
 ```sh
 blood_local() { mise x github:anomalyco/blood@0.0.28 -- blood "$@"; }
+blood_local pkg fetch
 blood_local check
 blood_local test
 blood_local lint
+```
+
+### Resolve a greeting during host preparation
+
+Run the [hello app](examples/hello/main.blood) from a clean checkout
+without existing `HELLO_` variables.
+
+```sh
+blood_local run hello.main
+blood_local run hello.main -- examples/hello/hello.toml
+HELLO_GREETING__NAME=Ada blood_local run hello.main -- examples/hello/hello.toml
+```
+
+```text
+Hello, world! (from defaults)
+Hello, Grace! (from examples/hello/hello.toml)
+Hello, Ada! (from HELLO_GREETING__NAME)
+```
+
+Call `moon_lander.configuration.load(options)` with `std.sys.Fs` and
+`std.sys.Env` to capture the selected file and environment. Supply inline
+TOML in `options.defaults`. By default, `<app>.toml` is optional. Setting
+`options.file` selects a single required TOML file instead. Try
+`blood_local run hello.main -- missing.toml` to see the host exit with
+code 2 before the command runs.
+
+For [in-memory resolution](examples/quickstart/configuration.blood),
+call `resolve(options, primary, env)` with optional TOML contents and
+name/value pairs. Both APIs return a snapshot. Use `lookup("server.port")`
+for a dotted path or `at(["server", "port"])` for literal segments.
+Each leaf has a `value` and a `source` of `Defaults`, `File(path)` or
+`Environment(name)`. Missing leaves return `None`.
+
+### Compare direct dependents
+
+```sh
 blood_local run impact.main -- compare examples/impact/harbor Bot 'Human agent'
 blood_local run impact.main -- compare examples/impact/harbor Bot 'Human agent' --json
 ```
@@ -129,7 +169,7 @@ cd "$consumer"
 cat > package.blood <<'BLOOD'
 Package {
     name: "shipping"
-    version: "0.2.0"
+    version: "0.3.0"
     toolchain: "0.0.28"
     caps: []
 }
