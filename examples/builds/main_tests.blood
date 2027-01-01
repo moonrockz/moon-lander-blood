@@ -1,0 +1,25 @@
+namespace builds
+
+priv layer Audit.Offline: Audit {
+    fn record(event: BuildCompleted) fails { Problem } { fail .AuditUnavailable }
+}
+
+test "the host waits for all subscribers before returning" {
+    provide { std.sys.Stdio.Capture } {
+        assert main() == 0
+        let lines = std.sys.Stdio.Capture.stdout_text()?.trim().split("\n")
+        lines.sort()
+        assert lines == ["Audit: lander completed", "Built lander", "tests_passed 42"]
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
+
+test "an injected audit failure leaves reports and metrics intact" {
+    provide { std.sys.Stdio.Capture, std.tasks.PoolTasks, Audit.Offline } {
+        assert run() == 1
+        let lines = std.sys.Stdio.Capture.stdout_text()?.trim().split("\n")
+        lines.sort()
+        assert lines == ["Built lander", "tests_passed 42"]
+        assert std.sys.Stdio.Capture.stderr_text()? == "Publish failed: 1 of 3 handlers raised an error (position 2)\n"
+    }
+}

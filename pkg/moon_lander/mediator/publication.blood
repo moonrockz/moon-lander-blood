@@ -13,7 +13,8 @@ pub struct PublishFailed<E> {
 pub fn PublishFailed.message<E: std.Storable>(report: PublishFailed<E>) -> str {
     let positions: Vec<str> = []
     for item in report.failures { positions.push("${item.position}") }
-    "Publish failed: ${positions.len()} of ${report.handlers} handlers raised an error (positions ${std.text.join(positions, ", ")})"
+    let label = if positions.len() == 1 { "position" } else { "positions" }
+    "Publish failed: ${positions.len()} of ${report.handlers} handlers raised an error ($label ${std.text.join(positions, ", ")})"
 }
 
 @derive(Copy, Eq, Show)

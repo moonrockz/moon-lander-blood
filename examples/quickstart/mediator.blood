@@ -20,3 +20,19 @@ test "empty parcels never reach the handler" {
     assert result is .Err
     assert calls == 0
 }
+
+test "notify every subscriber even if one fails" {
+    let topic: moon_lander.mediator.Topic<(), str, str, str> = .{
+        subscribers: ["report", "audit", "metrics"]
+    }
+    let seen: Vec<str> = []
+    let result = topic.publish((), "ready") { _, subscriber, event =>
+        seen.push("$subscriber $event")
+        if subscriber == "audit" { return .Err("offline") }
+        .Ok(())
+    }
+    assert seen == ["report ready", "audit ready", "metrics ready"]
+    let .Err(report) = result else { assert false; return }
+    assert report.failures[0].position == 2
+    assert report.failures[0].cause == "offline"
+}

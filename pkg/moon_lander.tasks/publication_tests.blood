@@ -14,10 +14,10 @@ test "@case.j2.concurrent Concurrent failures retain registration order" {
             }
             if id == 3 {
                 if !first.wait_timeout(std.time.seconds(5)) { return .Err("first never arrived") }
-                third.count_down()
+                defer third.count_down()
+                return .Err("private-cause")
             }
             if id == 1 { return .Err(event.clone()) }
-            if id == 3 { return .Err("private-cause") }
             .Ok(())
         }
         let deliveries = seen.into_inner()
