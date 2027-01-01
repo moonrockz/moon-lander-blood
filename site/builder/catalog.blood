@@ -109,7 +109,7 @@ priv fn inspect(move args: Vec<str>) -> str needs { std.sys.Process } fails { Ca
     output.stdout.clone()
 }
 
-// Blood 0.0.28 marks private fields in the formatted Members section only.
+// Blood marks private fields in the formatted Members section only.
 // The member_docs JSON array also includes private fields without visibility.
 priv fn type_signature(d: Declaration, docs: TypeDocs, prefix: str) -> str {
     let sig = d.sig.replace(prefix, "")

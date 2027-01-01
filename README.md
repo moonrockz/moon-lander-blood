@@ -64,11 +64,11 @@ request and flush the finished report from an output service.
 
 ## Run the examples
 
-The workspace pins Blood 0.0.28. Run these commands from the repository root
+The workspace pins Blood 0.0.30. Run these commands from the repository root
 with mise available. The shell function lasts for the current session.
 
 ```sh
-blood_local() { mise x github:anomalyco/blood@0.0.28 -- blood "$@"; }
+blood_local() { mise x github:anomalyco/blood@0.0.30 -- blood "$@"; }
 blood_local pkg fetch
 blood_local check
 blood_local test
@@ -171,7 +171,7 @@ cat > package.blood <<'BLOOD'
 Package {
     name: "shipping"
     version: "0.3.0"
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     caps: []
 }
 BLOOD
