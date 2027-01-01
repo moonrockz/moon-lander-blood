@@ -86,7 +86,7 @@ def check_reference(pages):
 def main():
     pages = {urljoin(BASE, file.parent.relative_to(ROOT).as_posix() + "/"): Page(file)
              for file in ROOT.rglob("index.html")}
-    capabilities = ("hosting", "configuration", "mediator", "diagnostics", "logging", "tasks")
+    capabilities = ("hosting", "configuration", "mediator", "diagnostics", "logging", "tasks", "actors")
     required = {BASE + route for route in ("", "quickstart/", "coverage/", "api/")}
     required.update(BASE + prefix + name + "/" for name in capabilities for prefix in ("", "api/"))
     assert required <= pages.keys(), f"Missing pages {required - pages.keys()}"
@@ -111,8 +111,9 @@ def main():
                 assert (ROOT / path.removeprefix(BASE)).is_file(), f"Missing {link} on {url}"
     for asset in re.findall(r'url\(([^)]+)\)', (ROOT / "style.css").read_text()):
         assert (ROOT / asset.strip('"\'')).is_file(), f"Missing CSS asset {asset}"
+    applications = {"tasks": "builds/main.blood", "actors": "workers/main.blood"}
     for name in capabilities:
-        example = "builds/main.blood" if name == "tasks" else f"quickstart/{name}.blood"
+        example = applications.get(name, f"quickstart/{name}.blood")
         source = HERE.parent / "examples" / example
         assert source.read_text() in pages[BASE + name + "/"].copies, f"Stale {name} example"
     timed = HERE.parent / "examples/builds/deadlines/send_tests.blood"

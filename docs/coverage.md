@@ -1,4 +1,4 @@
-# Moon-Lander 0.8.0 coverage on Blood 0.0.30
+# Moon-Lander 0.9.0 coverage on Blood 0.0.30
 
 ## Verify the binding
 
@@ -33,6 +33,8 @@ Gherkin steps or establish parity with another language.
 | [Ordered publication](../pkg/moon_lander/mediator/publication_tests.blood) | `@case.j2.publish` and `@case.j2.immediate` in `messaging.feature` |
 | [Concurrent publication](../pkg/moon_lander.tasks/publication_tests.blood) | `@case.j2.concurrent` in `messaging.feature` |
 | [Deadlines and cancellation](../pkg/moon_lander.tasks/exits_tests.blood) | `@case.j2.local-limit`, `@case.j2.call-limit`, `@case.j2.cancel-send` and `@case.j2.cancel-publish` in `messaging.feature` |
+| [Worker pools](../pkg/moon_lander.actors/system_tests.blood) | `@case.j2.counter`, `@case.j2.events` and `@case.j2.workers` in `messaging.feature` |
+| [Gather and schedules](../pkg/moon_lander.actors/scheduling_tests.blood) | `@case.j2.gather` and `@case.j2.schedule` in `messaging.feature` |
 | [Diagnostics](../pkg/moon_lander/diagnostics/diagnostics_tests.blood) | `@case.diagnostics.namespace` and `@case.diagnostics.invalid` in `observability.feature` |
 | [Logging](../pkg/moon_lander/logging/logging_tests.blood) | `@case.logging.context` and `@case.logging.template` in `observability.feature` |
 
@@ -58,9 +60,16 @@ confirms entry before the caller cancels its scope. Tests check the original
 installs the optional package into a standalone [builds app](../examples/builds)
 and runs its [deadline examples](../examples/builds/deadlines).
 
+The [workers app](../examples/workers) runs from a standalone Git install
+in CI. Its tests send scheduled updates and gather four concurrent replies.
+The gather case uses two latches so each branch needs the other to make
+progress. The schedule case checks the exact sequence without relying on
+wall-clock timing. Separate tests cover cancellation, client failure,
+stopped mailboxes, missing replies and fresh addresses across runs.
+
 ## Gaps
 
-The binding covers 51 of 58 shared cases. The synchronous host accepts
+The binding covers 56 of 58 shared cases. The synchronous host accepts
 ASCII service identifiers, using a letter first and letters, digits,
 underscores, hyphens and dots thereafter. It rejects trailing dots, reserved
 device names and names over 128 bytes. Unicode service names, process
@@ -89,7 +98,15 @@ cooperative cancellation and joins the worker. Non-interruptible calls can
 delay cleanup. WebAssembly execution and inline schedulers are unverified.
 Concurrent publication uses one scoped task per subscriber. Local deadlines
 and cancellation that bypasses aggregation apply to ordered `tasks.publish`.
-The seven remaining cases cover actors, scheduling and eventing.
+
+Actors run locally with the native pool. Inline schedulers cannot run the
+client and workers concurrently. Mailboxes are unbounded and scoped to
+one run. There is no backpressure, worker replacement or remote transport.
+An ask has no built-in deadline. Gather finishes all indices even when
+the enclosing scope is cancelled.
+
+The two remaining suite cases are `@case.j2.retry` and `@case.j2.shipment`.
+
 The impact fixture covers direct dependency labels
 only. RDF and graph traversal belong to the consuming product.
 
@@ -97,5 +114,5 @@ only. RDF and graph traversal belong to the consuming product.
 
 1. Exercise a real Mission Control adapter in its own repository.
 2. Qualify runtime-specific hosting capabilities against further suite examples.
-3. Cover actor state, lifecycle identity, gathering, capped schedules and
-   round-robin workers under ML-3a.
+3. Implement ML-3b eventing retries and a correlated shipment reactor
+   with checkpointed shutdown.
