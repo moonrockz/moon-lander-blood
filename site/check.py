@@ -75,6 +75,7 @@ def check_reference(pages):
         assert page.symbols and len(page.declarations) == len(page.symbols), url
         for declaration in page.declarations:
             assert declaration.startswith("pub ") and not re.search(r"\bpriv\b", declaration), declaration
+            assert "Result<(\n)" not in declaration, f"Split unit type on {url}"
         for name in page.symbols:
             assert f"#{name}" in page.links, f"Missing local link to {name}"
             targets.append(f"{urlsplit(url).path}#{name}")
@@ -85,7 +86,7 @@ def check_reference(pages):
 def main():
     pages = {urljoin(BASE, file.parent.relative_to(ROOT).as_posix() + "/"): Page(file)
              for file in ROOT.rglob("index.html")}
-    capabilities = ("hosting", "configuration", "mediator", "diagnostics", "logging")
+    capabilities = ("hosting", "configuration", "mediator", "diagnostics", "logging", "tasks")
     required = {BASE + route for route in ("", "quickstart/", "coverage/", "api/")}
     required.update(BASE + prefix + name + "/" for name in capabilities for prefix in ("", "api/"))
     assert required <= pages.keys(), f"Missing pages {required - pages.keys()}"
@@ -111,7 +112,8 @@ def main():
     for asset in re.findall(r'url\(([^)]+)\)', (ROOT / "style.css").read_text()):
         assert (ROOT / asset.strip('"\'')).is_file(), f"Missing CSS asset {asset}"
     for name in capabilities:
-        source = HERE.parent / f"examples/quickstart/{name}.blood"
+        example = "builds/main.blood" if name == "tasks" else f"quickstart/{name}.blood"
+        source = HERE.parent / "examples" / example
         assert source.read_text() in pages[BASE + name + "/"].copies, f"Stale {name} example"
     print(f"Verified {len(pages)} pages, {count} API symbols, links, assets, themes and highlighted code")
 

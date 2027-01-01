@@ -1,0 +1,38 @@
+namespace moon_lander.tasks
+
+/// Run with the caller's Tasks layer. Workers return failures as data so one
+/// rejection cannot cancel the others. Results arrive in registration order.
+pub fn publish_concurrent<
+    C: ?Discard + std.Shareable, N: ?Discard + std.Shareable,
+    S: std.Storable + std.Shareable, E: std.Storable + std.Portable,
+>(
+    topic: moon_lander.mediator.Topic<C, N, S, E>, context: C, event: N,
+    deliver: (C, S, N) -> Result<(), E> from {},
+) -> Result<(), moon_lander.mediator.PublishFailed<E>> needs { std.tasks.Tasks } {
+    let results = dispatch(topic.subscribers.view_of(), context, event, deliver)
+    moon_lander.mediator.finish_publication(context, topic.on_failure, move results)
+}
+
+// Only the delivery callback and shared inputs cross into workers. The topic
+// middleware stays outside the scope and may run after every job has joined.
+priv fn dispatch<
+    C: ?Discard + std.Shareable, N: ?Discard + std.Shareable,
+    S: std.Storable + std.Shareable, E: std.Storable + std.Portable,
+>(
+    subscribers: [S], context: C, event: N,
+    deliver: (C, S, N) -> Result<(), E> from {},
+) -> Vec<Result<(), E>> needs { std.tasks.Tasks } {
+    scope {
+        let jobs: Vec<std.tasks.Task<Result<(), E>, std.tasks.NoError>> = Vec.with_capacity(subscribers.len())
+        for i in 0..subscribers.len() {
+            let job = fork { deliver(context, subscribers[i], event) }
+            jobs.push_linear(move job)
+        }
+        let ordered: Vec<Result<(), E>> = Vec.with_capacity(subscribers.len())
+        for job in move jobs {
+            let result = std.tasks.Task.join_ok(move job)
+            ordered.push(result)
+        }
+        ordered
+    }
+}

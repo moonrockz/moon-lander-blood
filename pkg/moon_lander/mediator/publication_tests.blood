@@ -1,0 +1,60 @@
+namespace moon_lander.mediator
+
+priv fn check_failures(result: Result<(), PublishFailed<str>>) {
+    let .Err(report) = result else { assert false; return }
+    assert report.handlers == 3
+    assert report.failures.len() == 2
+    assert report.failures[0].position == 1
+    assert report.failures[0].cause == "private-event"
+    assert report.failures[1].position == 3
+    assert report.failures[1].cause == "private-cause"
+    assert report.message() == "Publish failed: 2 of 3 handlers raised an error (positions 1, 3)"
+}
+
+priv fn reject(id: u64, event: str) -> Result<(), str> {
+    if id == 1 { return .Err(event.clone()) }
+    if id == 3 { return .Err("private-cause") }
+    .Ok(())
+}
+
+test "@case.j2.publish Ordered delivery continues past the first failure" {
+    let topic: Topic<(), str, u64, str> = .{ subscribers: [1, 2, 3] }
+    let seen: Vec<u64> = []
+    let result = topic.publish((), "private-event") { _, id, event =>
+        seen.push(id)
+        reject(id, event)
+    }
+    assert seen == [1, 2, 3]
+    check_failures(result)
+}
+
+test "@case.j2.immediate Immediate topic middleware handles one safe report" {
+    let topic: Topic<std.sync.Mutex<str>, str, u64, str> = .{
+        subscribers: [1, 2, 3]
+        on_failure: .Some({ trace, report =>
+            trace.with { text => text.push(report.message()) }
+            .Recovered
+        })
+    }
+    let trace = std.sync.Mutex.new("")
+    let result = topic.publish(trace, "private-event") { ctx, id, event =>
+        ctx.with { text => text.push("$id,") }
+        reject(id, event)
+    }
+    let text = trace.into_inner()
+    assert result is .Ok
+    assert text == "1,2,3,Publish failed: 2 of 3 handlers raised an error (positions 1, 3)"
+}
+
+test "empty and successful publications skip failure middleware" {
+    let topic: Topic<(), str, u64, str> = .{
+        subscribers: []
+        on_failure: .Some({ _, _ => assert false; .Propagate })
+    }
+    assert topic.publish((), "empty") { _, _, _ => .Err("unexpected delivery") } is .Ok
+    topic.subscribers = [2, 2]
+    let seen = ""
+    let success = topic.publish((), "ok") { _, _, event => seen.push(event); .Ok(()) }
+    assert success is .Ok
+    assert seen == "okok"
+}

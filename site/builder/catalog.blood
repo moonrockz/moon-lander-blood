@@ -94,6 +94,22 @@ priv fn topics(page: Page) -> Vec<Topic> {
                 ("Middleware", "Before hooks run in list order. After hooks edit a successful reply in reverse order. Both are optional and noncapturing. Pass per-call data through the context."),
                 ("Rejected", "Return a reason from a before hook to stop all later checks and skip the handler. Neither rejection nor handler failure runs after hooks."),
             ] },
+            Topic { title: "Publish a notification", entries: [
+                ("Topic", "Declare the context, notification, subscriber and error types. Register subscribers in order. Optional on_failure middleware receives the context and one complete failure report."),
+                ("Topic.publish", "Visit every subscriber in order. Return Ok or Err from each delivery. An empty topic succeeds. The inline callback can use the caller’s services."),
+                ("Recovery", "Return Recovered to accept a failed publication or Propagate to pass all failures to the caller."),
+            ] },
+            Topic { title: "Inspect failures", entries: [
+                ("PublishFailed", "The handler count includes successful deliveries. Failures retain their one-based registration positions and typed causes."),
+                ("PublishFailed.message", "Format a safe summary containing counts and positions. Raw causes may contain private data."),
+                ("DeliveryFailure", "Use position to locate the subscriber. Only inspect cause in code that can handle the original error."),
+                ("finish_publication", "For delivery adapters, pass one result per subscriber in registration order. Aggregation calls the failure middleware once when any delivery fails."),
+            ] },
+        ],
+        .Tasks => [
+            Topic { title: "Publish concurrently", entries: [
+                ("publish_concurrent", "Provide std.tasks.PoolTasks in the application. Each registered subscriber runs in a scoped task. Deliveries share context and the notification. All tasks join before middleware runs and failures keep registration order."),
+            ] },
         ],
         .Diagnostics => [
             Topic { title: "Match a code", entries: [
@@ -203,17 +219,32 @@ priv fn type_signature(d: Declaration, docs: TypeDocs, prefix: str) -> str {
 priv fn function_signature(sig: str) -> str {
     if sig.len() <= 84 { return sig.clone() }
     let .Ok(parts) = try sig.split_once("(") else { return sig.clone() }
-    let .Ok(args) = try parts.after.rsplit_once(")") else { return sig.clone() }
+    // Stop at the parameter list's closing parenthesis. Return types can
+    // contain parentheses of their own, for example Result<(), PublishFailed<E>>.
+    let depth = 1u64
+    let end = 0u64
+    while end < parts.after.len() {
+        let b = parts.after.byte(end)
+        if b == '(' { depth = depth + 1 }
+        if b == ')' {
+            depth = depth - 1
+            if depth == 0 { break }
+        }
+        end = end + 1
+    }
+    if depth != 0 { return sig.clone() }
+    let params = parts.after[..end].clone()
+    let tail = parts.after[end..].clone()
     let result = "${parts.before}("
     let first = true
-    for part in args.before.trim().split(", ") {
+    for part in params.trim().split(", ") {
         if !first { result.push(",") }
         if first || part.contains(": ") { result.push("\n    ") }
         else { result.push(" ") }
         result.push(part)
         first = false
     }
-    "$result\n)${args.after}"
+    "$result\n$tail"
 }
 
 priv fn catalog() -> Vec<Module> needs { std.sys.Process } fails { CatalogError } {

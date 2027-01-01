@@ -1,7 +1,7 @@
 # Moon-Lander for Blood
 
-`moon_lander` 0.6.0 provides an application host, typed configuration,
-request dispatch, diagnostics and structured logging.
+`moon_lander` 0.7.0 provides an application host, typed configuration,
+request dispatch, notification publication, diagnostics and structured logging.
 The [Moon-Lander Suite](https://github.com/moonrockz/moon-lander-suite)
 owns the hosting model in `kb/hosting.md`, the portable requirements in
 `kb/contracts.md` and the scenarios in `conformance/kit/`.
@@ -19,16 +19,18 @@ to run the site locally.
 
 ## Find a capability
 
-Install one package at `pkg/moon_lander`. Each public capability has a
-namespace, a matching source directory and tests alongside its implementation.
+Install the core package at `pkg/moon_lander` for hosting, configuration,
+requests, ordered publication, diagnostics and logging. Add the optional
+`pkg/moon_lander.tasks` package for concurrent publication.
 
 | Namespace | Start here | Example |
 | --- | --- | --- |
 | [`moon_lander.hosting`](pkg/moon_lander/hosting) | `Host.new`, `Host.add`, `Host.run` | [Prepare and share state](examples/quickstart/hosting.blood) |
 | [`moon_lander.configuration`](pkg/moon_lander/configuration) | `load`, `resolve`, `Profiles`, `Snapshot.bind`, `TimeLimit.parse` | [Bind server settings](examples/quickstart/configuration.blood) |
-| [`moon_lander.mediator`](pkg/moon_lander/mediator) | `send`, `Middleware`, `Rejected` | [Reject before dispatch](examples/quickstart/mediator.blood) |
+| [`moon_lander.mediator`](pkg/moon_lander/mediator) | `send`, `Middleware`, `Topic.publish` | [Send a request or publish a notification](examples/quickstart/mediator.blood) |
 | [`moon_lander.diagnostics`](pkg/moon_lander/diagnostics) | `Code.parse`, `from_config`, `from_binding` | [Match a configuration failure](examples/quickstart/diagnostics.blood) |
 | [`moon_lander.logging`](pkg/moon_lander/logging) | `Logger.write`, `Logger.report`, `Event.all_properties` | [Capture a build event](examples/quickstart/logging.blood) |
+| [`moon_lander.tasks`](pkg/moon_lander.tasks) | `publish_concurrent` | [Notify reporting, audit and metrics subscribers](examples/builds/main.blood) |
 
 Use `blood map 'moon_lander.*' --sig` from the workspace to browse the API.
 Narrow the pattern to a namespace such as `'moon_lander.configuration.*'`.
@@ -249,6 +251,27 @@ escape braces. Repeated holes display the first binding and retain each
 supplied value. Unbound names stay literal. `event.property("Target")`
 searches bindings only. `event.all_properties()` includes context first.
 
+### Publish a completed build
+
+```sh
+blood_local run builds.main
+```
+
+The [builds app](examples/builds/main.blood) prepares a structured logger,
+publishes one `BuildCompleted` notification and waits for all three subscribers
+before shutdown. Output order can vary.
+
+```text
+Built lander
+Audit: lander completed
+tests_passed 42
+```
+
+The app defines a shareable Blood service called `Audit`.
+`main` provides `Audit.Console`. The [failure test](examples/builds/main_tests.blood)
+provides `Audit.Offline` instead and verifies that reporting and metrics still
+complete. The command exits with code 1 and identifies position 2.
+
 ### Compare direct dependents
 
 ```sh
@@ -313,7 +336,7 @@ cd "$consumer"
 cat > package.blood <<'BLOOD'
 Package {
     name: "shipping"
-    version: "0.6.0"
+    version: "0.7.0"
     toolchain: "0.0.30"
     caps: []
 }
@@ -361,6 +384,42 @@ Run `blood_local --frozen check` and `blood_local --frozen test` there, then `cd
   policy failures so the caller can distinguish them from handler errors.
 - On success, `after` functions can mutate the owned reply in reverse order.
   They do not run on failure or rejection.
+
+## Publish a notification in Blood
+
+Define a `moon_lander.mediator.Topic<C, N, S, E>` with a context, notification,
+subscriber type and error type. The [ordered example](examples/quickstart/mediator.blood)
+uses strings to identify subscribers. The hosted example uses an enum.
+
+- `topic.publish(context, event)` calls the inline delivery function once per
+  registration in order, even after a failure. Each call returns `Result<(), E>`.
+- `moon_lander.tasks.publish_concurrent(topic, context, event)` forks one scoped
+  task per registration and joins every task. Shared inputs and services must
+  be shareable. Each returned error must be portable across threads.
+- Both return `.Ok(())` when all deliveries succeed or the topic is empty.
+  Otherwise `PublishFailed` retains one-based positions and typed causes in
+  registration order. Use `report.message()` for a summary that omits event
+  and cause values.
+- Optional `on_failure` middleware runs once on the publisher after all
+  deliveries. It receives the context and complete report. Return `.Recovered`
+  for success or `.Propagate` to return the report unchanged.
+
+### Install the optional scheduler
+
+Include `.Scheduler` in the application capabilities. In a standalone app,
+install both packages at the same revision and commit the resulting lock file.
+If you already have the core package, use its revision for the second command.
+
+```sh
+url=https://github.com/moonrockz/moon-lander-blood.git
+rev="$(git ls-remote "$url" refs/heads/main | cut -f1)"
+blood_local pkg add "$url" --rev "$rev" --path pkg/moon_lander
+blood_local pkg add "$url" --rev "$rev" --path pkg/moon_lander.tasks --caps Scheduler
+```
+
+Provide `std.tasks.PoolTasks` in the application or test. The core package
+continues to work with `caps: []`. See the [workspace example](examples/builds/package.blood)
+for the local dependency declarations.
 
 See [coverage and follow-up work](docs/coverage.md) for the exact suite cases
 and current limits.

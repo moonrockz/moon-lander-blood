@@ -1,0 +1,62 @@
+namespace builds
+
+priv struct BuildCompleted { priv project: str, priv passed: u64 }
+
+@derive(Copy)
+priv enum Subscriber { Report, Audit, Metrics }
+
+@derive(Copy)
+priv enum Problem { WriteFailed, AuditUnavailable }
+
+priv shareable service Audit {
+    fn record(event: BuildCompleted) fails { Problem }
+}
+
+priv layer Audit.Console: Audit needs { std.sys.Stdio } {
+    fn record(event: BuildCompleted) fails { Problem } {
+        std.sys.Stdio.write_out("Audit: ${event.project} completed\n") catch {
+            _ => fail .WriteFailed,
+        }
+    }
+}
+
+priv fn output(record: moon_lander.logging.Event) needs { std.sys.Stdio } fails { Problem } {
+    std.sys.Stdio.write_out("${record.message}\n") catch { _ => fail .WriteFailed }
+}
+
+priv fn deliver(
+    log: moon_lander.logging.Logger, subscriber: Subscriber, event: BuildCompleted,
+) needs { Audit, std.sys.Stdio } fails { Problem } {
+    match subscriber {
+        .Report => log.write(.Information, "Built {Project}", [.Str { value: event.project.clone() }], output)?,
+        .Audit => Audit.record(event)?,
+        .Metrics => log.write(.Information, "tests_passed {Count}", [std.json.Value.from_u64(event.passed)], output)?,
+    }
+}
+
+priv fn run() -> u8 needs { std.tasks.Tasks, std.sys.Stdio, Audit } {
+    let host = moon_lander.hosting.Host.new<()>()
+    let topic: moon_lander.mediator.Topic<moon_lander.logging.Logger, BuildCompleted, Subscriber, Problem> =
+        .{ subscribers: [.Report, .Audit, .Metrics] }
+    let outcome = host.run<(), moon_lander.logging.Logger>(
+        { => .Ok(.{ category: "build" }) },
+        { _, _ => () },
+        { _, _, _ => .Ok(()) },
+        { session =>
+            let completed = BuildCompleted { project: "lander", passed: 42 }
+            let result = moon_lander.tasks.publish_concurrent(topic, session.services, completed) {
+                logger, subscriber, event => try deliver(logger, subscriber, event)
+            }
+            if result is .Err(report) { return .Err(.Application(report.message())) }
+            .Ok(())
+        },
+    )
+    for failure in outcome.failures {
+        if failure.error is .Application(message) { std.sys.Stdio.eprintln(message) }
+    }
+    outcome.code
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    provide { std.tasks.PoolTasks, Audit.Console } { run() }
+}

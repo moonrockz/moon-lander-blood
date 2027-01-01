@@ -7,7 +7,10 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-MESSAGING = {"@case.j2.reply", "@case.j2.reject", "@case.j2.nested"}
+MESSAGING = {
+    "@case.j2.reply", "@case.j2.reject", "@case.j2.nested",
+    "@case.j2.publish", "@case.j2.immediate",
+}
 COMPLETE = {
     "@case.host.": "hosting",
     "@case.config.": "configuration",
@@ -36,6 +39,7 @@ def expected_tests(suite):
     kit = suite / "conformance/kit"
     required = set((kit / "required.txt").read_text().splitlines())
     supported = dict.fromkeys(MESSAGING, "mediator")
+    supported["@case.j2.concurrent"] = "tasks"
     for prefix, capability in COMPLETE.items():
         tags = {tag for tag in required if tag.startswith(prefix)}
         if not tags:
