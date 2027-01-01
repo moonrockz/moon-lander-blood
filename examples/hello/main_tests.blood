@@ -17,7 +17,7 @@ test "missing required file prevents command output even with an override" {
         std.sys.Env.Test.set("HELLO_GREETING__NAME", "Ada")
         assert cli() == 2
         assert std.sys.Stdio.Capture.stdout_text()? == ""
-        assert std.sys.Stdio.Capture.stderr_text()?.contains("missing.toml")
+        assert std.sys.Stdio.Capture.stderr_text()? == "Configuration file missing.toml was not found\n"
     }
 }
 

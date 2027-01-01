@@ -64,6 +64,6 @@ priv fn apply_environment(mut root: Branch, app: str, env: [(str, str)]) fails {
     }
     for item in vars {
         let (_, raw) = env[item.index]
-        overlay(mut root, item.path, decode(raw), .Environment(item.name.clone()))
+        let _ = overlay(mut root, item.path, decode(raw), .Environment(item.name.clone()))
     }
 }

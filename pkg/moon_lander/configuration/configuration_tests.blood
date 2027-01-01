@@ -109,7 +109,7 @@ test "a variable cannot hide a missing, unreadable or malformed file" {
         std.sys.write_text("hello.toml", "greeting.name = 'secret")?
         let .Err(error) = try load(hello()) else { assert false; return }
         assert error is .InvalidToml { source: .File("hello.toml"), line: 1, .. }
-        assert !"$error".contains("secret")
+        assert !error.message().contains("secret")
     }
 }
 
@@ -160,4 +160,12 @@ test "nested objects retain untouched siblings and arrays replace descendants" {
     let .Array(items) = list.value else { assert false; return }
     assert items.len() == 2
     assert items[1] is .Integer(2)
+}
+
+test "a nested null-only override cannot displace a scalar" {
+    let settings = resolve(.{ app: "db", defaults: "server='off'" }, .None, [
+        ("DB_SERVER__TLS", r#"{"cert":null}"#),
+    ])?
+    check_text(settings, "server", "off", .Defaults)
+    assert settings.lookup("server.tls.cert") is .None
 }

@@ -10,11 +10,31 @@ pub struct Options {
 @derive(Eq, Show)
 pub enum Source { Defaults, File(str), Environment(str) }
 
+pub fn Source.label(source: Source) -> str {
+    match source {
+        .Defaults => "defaults",
+        .File(path) => path.clone(),
+        .Environment(name) => name.clone(),
+    }
+}
+
 @derive(Eq, Show)
 pub enum Error {
     InvalidApp, UnsupportedFile(str), MissingFile(str), UnreadableFile(str),
     InvalidToml { source: Source, line: u64, column: u64 },
     InvalidVariable(str),
+}
+
+/// Describe the input that failed without printing its contents.
+pub fn Error.message(error: Error) -> str {
+    match error {
+        .InvalidApp => "Invalid application name",
+        .UnsupportedFile(path) => "Expected a .toml file, got $path",
+        .MissingFile(path) => "Configuration file $path was not found",
+        .UnreadableFile(path) => "Cannot read configuration file $path",
+        .InvalidToml { source, line, column } => "Invalid TOML in ${source.label()} at line $line, column $column",
+        .InvalidVariable(name) => "Invalid configuration path in $name",
+    }
 }
 
 /// Arrays are atomic. Objects inside them retain their member names and values.
@@ -53,7 +73,6 @@ pub fn Snapshot.lookup(snapshot: Snapshot, path: str) -> Option<Setting> {
 }
 
 priv fn child_index(mut node: Branch, key: str) -> u64 {
-    node.leaf = .None
     for i in 0..node.children.len() {
         if node.children[i].key == key { return i }
     }
@@ -61,22 +80,25 @@ priv fn child_index(mut node: Branch, key: str) -> u64 {
     node.children.len() - 1
 }
 
-priv fn overlay(mut node: Branch, path: [str], value: Value, source: Source) {
+// Only replace an existing scalar if the new subtree supplies at least one leaf.
+priv fn overlay(mut node: Branch, path: [str], value: Value, source: Source) -> bool {
+    let changed = false
     if !path.is_empty() {
         let i = child_index(mut node, path[0])
-        overlay(mut node.children[i], path[1..], value, source)
-        return
-    }
-    if value is .Object(fields) {
+        changed = overlay(mut node.children[i], path[1..], value, source)
+    } else if value is .Object(fields) {
         for (key, field) in fields {
             if field is .Null { continue }
             let i = child_index(mut node, key)
-            overlay(mut node.children[i], [], field, source)
+            if overlay(mut node.children[i], [], field, source) { changed = true }
         }
     } else {
         node.children = []
         node.leaf = .Some(Setting { value: value.clone(), source: source.clone() })
+        return true
     }
+    if changed { node.leaf = .None }
+    changed
 }
 
 priv fn toml_value(input: toml.Value) -> Value {
@@ -103,7 +125,7 @@ priv fn apply_toml(mut root: Branch, input: str, source: Source) fails { Error }
     let document = toml.parse(input) catch {
         toml.Error { line, col, .. } => fail .InvalidToml { source: source.clone(), line, column: col },
     }
-    overlay(mut root, [], toml_value(document), source)
+    let _ = overlay(mut root, [], toml_value(document), source)
 }
 
 priv fn primary_path(options: Options) -> str fails { Error } {

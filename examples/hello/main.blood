@@ -8,16 +8,12 @@ priv fn prepare(file: Option<str>) -> Result<Greeting, moon_lander.hosting.HostE
         defaults: "greeting.name='world'"
         file: file.clone()
     }) catch {
-        error => return .Err(.Configuration("$error")),
+        error => return .Err(.Configuration(error.message())),
     }
     let .Some(entry) = settings.lookup("greeting.name") else {
         return .Err(.Configuration("Missing greeting.name"))
     }
-    let source = match entry.source {
-        .Defaults => "defaults",
-        .File(path) => path.clone(),
-        .Environment(key) => key.clone(),
-    }
+    let source = entry.source.label()
     let .Text(name) = entry.value else {
         return .Err(.Configuration("Expected text at greeting.name from $source"))
     }
