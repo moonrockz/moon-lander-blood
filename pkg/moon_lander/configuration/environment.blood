@@ -40,8 +40,8 @@ priv struct Variable {
     priv index: u64
 }
 
-priv fn apply_environment(mut root: Branch, app: str, env: [(str, str)]) fails { Error } {
-    let prefix = std.text.ascii_lower_str(app).replace("-", "_")
+priv fn apply_environment(mut snapshot: Snapshot, options: Options, env: [(str, str)]) fails { Error } {
+    let prefix = std.text.ascii_lower_str(options.app).replace("-", "_")
     prefix.push("_")
     let vars: Vec<Variable> = []
     for i in 0..env.len() {
@@ -52,6 +52,11 @@ priv fn apply_environment(mut root: Branch, app: str, env: [(str, str)]) fails {
         while start < key.len() && key.byte(start) == '_' { start = start + 1 }
         let path = key[start..].clone().split("__")
         if path.contains("") || path.len() > 128 { fail .InvalidVariable(name.clone()) }
+        if options.deployment is .Some && key == "${prefix}environment" { continue }
+        if snapshot.profiles is .Some(resolution) && path[0] == "profiles" {
+            if key == "${prefix}profiles" || resolution.selector is .Disabled { continue }
+            fail control(name, "profiles", "requires standard primary")
+        }
         vars.push(Variable { normalized: std.text.join(path, "."), path, name: name.clone(), index: i })
     }
     // Apply children first so a parent object overrides only the keys it supplies.
@@ -65,6 +70,6 @@ priv fn apply_environment(mut root: Branch, app: str, env: [(str, str)]) fails {
     for i in 0..vars.len() {
         let item = vars[i]
         let (_, raw) = env[item.index]
-        let _ = overlay(mut root, item.path, decode(raw), .Environment(item.name.clone()), i + 2)
+        let _ = overlay(mut snapshot.root, item.path, decode(raw), .Environment(item.name.clone()), snapshot.candidates.len() + 1 + i)
     }
 }
