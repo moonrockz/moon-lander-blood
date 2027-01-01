@@ -83,18 +83,22 @@ test "@case.config.scalar A parent scalar replaces a record" {
     check_text(snapshot, "greeting", "plain", .Environment("HELLO_GREETING"))
 }
 
+priv fn load_test_files(options: Options) -> Snapshot needs { std.sys.Fs, std.sys.Env } fails { Error } {
+    load(options, std.sys.Env.vars()) { path => try std.sys.Fs.read(path) }?
+}
+
 test "load selects exactly one file and snapshots the environment" {
     provide { std.sys.MemFs, std.sys.Env.Test } {
-        let empty = load(hello())?
+        let empty = load_test_files(hello())?
         check_text(empty, "greeting.name", "world", .Defaults)
         std.sys.write_text("hello.toml", "greeting.name='Grace'")?
         std.sys.write_text("other.toml", "greeting.title='Prof'")?
-        check_text(load(hello())?, "greeting.name", "Grace", .File("hello.toml"))
-        let other = load(explicit())?
+        check_text(load_test_files(hello())?, "greeting.name", "Grace", .File("hello.toml"))
+        let other = load_test_files(explicit())?
         check_text(other, "greeting.name", "world", .Defaults)
         check_text(other, "greeting.title", "Prof", .File("other.toml"))
         std.sys.Env.Test.set("HELLO_GREETING__NAME", "Ada")
-        let captured = load(explicit())?
+        let captured = load_test_files(explicit())?
         std.sys.Env.Test.set("HELLO_GREETING__NAME", "Katherine")
         check_text(captured, "greeting.name", "Ada", .Environment("HELLO_GREETING__NAME"))
     }
@@ -103,11 +107,11 @@ test "load selects exactly one file and snapshots the environment" {
 test "a variable cannot hide a missing, unreadable or malformed file" {
     provide { std.sys.MemFs, std.sys.Env.Test } {
         std.sys.Env.Test.set("HELLO_GREETING__NAME", "Ada")
-        assert (try load(explicit())) is .Err(.MissingFile("other.toml"))
+        assert (try load_test_files(explicit())) is .Err(.MissingFile("other.toml"))
         std.sys.Fs.make_dir_all("other.toml")?
-        assert (try load(explicit())) is .Err(.UnreadableFile("other.toml"))
+        assert (try load_test_files(explicit())) is .Err(.UnreadableFile("other.toml"))
         std.sys.write_text("hello.toml", "greeting.name = 'secret")?
-        let .Err(error) = try load(hello()) else { assert false; return }
+        let .Err(error) = try load_test_files(hello()) else { assert false; return }
         assert error is .InvalidToml { source: .File("hello.toml"), line: 1, .. }
         assert !error.message().contains("secret")
     }

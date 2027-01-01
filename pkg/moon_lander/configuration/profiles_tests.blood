@@ -184,7 +184,7 @@ test "adjacent files load beside the primary and retain provenance through bindi
         std.sys.Env.Test.set("CHECK_SERVER__PORT__VALUE", "5")
         let options = project()
         options.file = .Some("conf/check.toml")
-        let snapshot = load(options)?
+        let snapshot = load_test_files(options)?
         check_text(snapshot, "mode", "fast", .File("conf/check.profile.fast.toml"))
         port_error(snapshot, [
             .File("conf/check.toml"), .File("conf/check.Production.toml"),
@@ -192,7 +192,7 @@ test "adjacent files load beside the primary and retain provenance through bindi
             .Environment("CHECK_SERVER__PORT__VALUE"),
         ])
         std.sys.Env.Test.set("CHECK_MODE", "override")
-        let changed = load(options)?
+        let changed = load_test_files(options)?
         check_text(changed, "mode", "override", .Environment("CHECK_MODE"))
         check_text(snapshot, "mode", "fast", .File("conf/check.profile.fast.toml"))
     }
