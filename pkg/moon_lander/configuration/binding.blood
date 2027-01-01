@@ -1,0 +1,160 @@
+namespace moon_lander.configuration
+
+/// A rejected value. Keep the reason independent of the raw setting.
+pub struct InvalidValue { pub reason: str }
+
+/// Scalar decoders receive a typed value, preserving TOML and JSON distinctions.
+pub trait Decode {
+    fn decode_setting(value: Value) -> Self from {} fails { InvalidValue }
+}
+
+impl Decode for str {
+    fn decode_setting(value: Value) -> str fails { InvalidValue } {
+        if value is .Text(text) { return text.clone() }
+        fail InvalidValue { reason: "Expected text" }
+    }
+}
+
+impl Decode for bool {
+    fn decode_setting(value: Value) -> bool fails { InvalidValue } {
+        if value is .Boolean(flag) { return flag }
+        fail InvalidValue { reason: "Expected boolean" }
+    }
+}
+
+impl Decode for i64 {
+    fn decode_setting(value: Value) -> i64 fails { InvalidValue } {
+        if value is .Integer(n) { return n }
+        fail InvalidValue { reason: "Expected integer" }
+    }
+}
+
+impl Decode for u16 {
+    fn decode_setting(value: Value) -> u16 fails { InvalidValue } {
+        if value is .Integer(n) {
+            if n >= 0 && n <= 65535 { return n.to_u16() }
+        }
+        fail InvalidValue { reason: "Expected integer from 0 to 65535" }
+    }
+}
+
+impl Decode for TimeLimit {
+    fn decode_setting(value: Value) -> TimeLimit fails { InvalidValue } {
+        if value is .Text(text) {
+            if (try TimeLimit.parse(text)) is .Ok(limit) { return limit }
+        }
+        fail InvalidValue { reason: "Expected a positive time limit in whole milliseconds" }
+    }
+}
+
+/// A validation rule can name multiple fields relative to the bound section.
+pub struct Violation { pub message: str, pub fields: Vec<str> }
+
+@derive(Eq, Show)
+pub struct Location { pub path: str, pub source: Source }
+
+@derive(Eq, Show)
+pub struct Issue { pub message: str, pub locations: Vec<Location> }
+
+@derive(Eq, Show)
+pub enum BindingError {
+    Missing(str),
+    Decode { path: str, reason: str, sources: Vec<Source> },
+    Validation(Vec<Issue>),
+}
+
+pub fn BindingError.message(error: BindingError) -> str {
+    match error {
+        .Missing(path) => "Missing $path",
+        .Decode { path, reason, sources } => {
+            let labels: Vec<str> = []
+            for source in sources { labels.push(source.label()) }
+            "$reason at $path from ${std.text.join(labels, ", ")}"
+        },
+        .Validation(issues) => {
+            let lines: Vec<str> = []
+            for issue in issues {
+                let fields: Vec<str> = []
+                for loc in issue.locations { fields.push("${loc.path} from ${loc.source.label()}") }
+                lines.push("${issue.message} (${std.text.join(fields, ", ")})")
+            }
+            std.text.join(lines, "\n")
+        },
+    }
+}
+
+priv fn collect_sources(node: Branch, mut sources: Vec<(u64, Source)>) {
+    if node.leaf is .Some(setting) {
+        sources.push((node.rank, setting.source.clone()))
+    }
+    for child in node.children { collect_sources(child, mut sources) }
+}
+
+priv fn field_path(section: str, field: str) -> str {
+    if section.is_empty() { return field.clone() }
+    "${section}.${field}"
+}
+
+priv fn field_at(node: Branch, parts: [str], path: str) -> Option<Setting> fails { BindingError } {
+    if parts.is_empty() {
+        if node.leaf is .Some { return node.leaf.clone() }
+        // A later layer can replace an early child without changing its tree position.
+        let leaves: Vec<(u64, Source)> = []
+        collect_sources(node, mut leaves)
+        leaves.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
+        let sources: Vec<Source> = []
+        for (_, source) in leaves {
+            if !sources.contains(source) { sources.push(source.clone()) }
+        }
+        if !sources.is_empty() { fail .Decode { path: path.clone(), reason: "Expected a scalar", sources } }
+        return .None
+    }
+    if node.leaf is .Some(entry) {
+        fail .Decode { path: path.clone(), reason: "Expected a section", sources: [entry.source.clone()] }
+    }
+    for child in node.children {
+        if child.key == parts[0] { return field_at(child, parts[1..], path)? }
+    }
+    .None
+}
+
+priv fn read_field<T: Decode>(snapshot: Snapshot, path: str) -> Option<T> fails { BindingError } {
+    let .Some(entry) = field_at(snapshot.root, path.split("."), path)? else { return .None }
+    let value = T.decode_setting(entry.value) catch {
+        InvalidValue { reason } => fail .Decode { path: path.clone(), reason, sources: [entry.source.clone()] },
+    }
+    .Some(value)
+}
+
+/// Read one required field relative to a section, or fail with its full path.
+pub fn required_field<T: Decode>(snapshot: Snapshot, section: str, field: str) -> T fails { BindingError } {
+    let path = field_path(section, field)
+    let .Some(value) = read_field<T>(snapshot, path)? else { fail .Missing(path) }
+    value
+}
+
+/// Replace a typed default only when the snapshot supplies a valid value.
+pub fn override_field<T: Decode>(mut slot: T, snapshot: Snapshot, section: str, field: str) fails { BindingError } {
+    if read_field<T>(snapshot, field_path(section, field))? is .Some(value) { slot = value }
+}
+
+/// Build a record, then collect every violation returned by its optional validator.
+pub fn Snapshot.bind<T: Bind>(
+    snapshot: Snapshot, section: str, validate: Option<fn(T) -> Vec<Violation>> = .None,
+) -> T fails { BindingError } {
+    let record = T.from_section(snapshot, section)?
+    if validate is .Some(check) {
+        let issues: Vec<Issue> = []
+        for violation in check(record) {
+            let locations: Vec<Location> = []
+            for field in violation.fields {
+                let path = field_path(section, field.clone())
+                let source = if snapshot.lookup(path) is .Some(entry) { entry.source.clone() } else { Source.Defaults }
+                locations.push(Location { path, source })
+            }
+            issues.push(Issue { message: violation.message.clone(), locations })
+        }
+        if !issues.is_empty() { fail .Validation(issues) }
+    }
+    record
+}
