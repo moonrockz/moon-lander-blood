@@ -1,4 +1,4 @@
-# Moon-Lander 0.3.0 coverage on Blood 0.0.30
+# Moon-Lander 0.4.0 coverage on Blood 0.0.30
 
 ## Verify the binding
 
@@ -26,6 +26,8 @@ Gherkin steps or establish parity with another language.
 | --- | --- |
 | [Hosting](../pkg/moon_lander/hosting/hosting_tests.blood) | All eight `@case.host.*` examples in `hosting.feature` |
 | [Configuration](../pkg/moon_lander/configuration/configuration_tests.blood) | All nine `@case.config.*` examples in `configuration.feature` |
+| [Typed binding](../pkg/moon_lander/configuration/binding_tests.blood) | All nine `@case.binding.*` examples in `binding.feature` |
+| [Time limits](../pkg/moon_lander/configuration/time_limit_tests.blood) | All five `@case.time-limits.*` examples in `time_limits.feature` |
 | [Mediator](../pkg/moon_lander/mediator/mediator_tests.blood) | `@case.j2.reply`, `@case.j2.reject` and `@case.j2.nested` in `messaging.feature` |
 
 The [hello tests](../examples/hello/main_tests.blood) cover successful
@@ -39,7 +41,7 @@ both report formats.
 
 ## Gaps
 
-The binding covers 20 of 58 shared cases. The synchronous host accepts
+The binding covers 34 of 58 shared cases. The synchronous host accepts
 ASCII service identifiers, using a letter first and letters, digits,
 underscores, hyphens and dots thereafter. It rejects trailing dots, reserved
 device names and names over 128 bytes. Unicode service names, process
@@ -49,10 +51,12 @@ The application supplies argument parsing and preparation.
 Configuration currently supports inline TOML defaults, one TOML file and
 prefixed environment variables. App names use ASCII letters, digits,
 underscores and hyphens. Environment paths accept up to 128 segments.
-The snapshot exposes leaves. Applications still decode and validate
-their own typed records.
+Derived binding supports non-generic records with named scalar fields.
+Applications supply validation rules and decoders for additional types.
+Decoding reports the first invalid field. Validation collects all failed rules.
+Time limits parse to whole milliseconds. The host does not enforce them.
 
-The other 38 cases cover binding, profiles, time limits, diagnostics,
+The other 24 cases cover profiles, diagnostics,
 logging, publication, cancellation, actors and eventing. The impact fixture
 covers direct dependency labels only. RDF and graph traversal belong to
 the consuming product.
@@ -61,5 +65,4 @@ the consuming product.
 
 1. Exercise a real Mission Control adapter in its own repository.
 2. Qualify runtime-specific hosting capabilities against further suite examples.
-3. Complete ML-1a with typed record binding and validation diagnostics
-   that identify every contributing source.
+3. Complete ML-1b with profile selection and masking.

@@ -49,6 +49,29 @@ priv fn topics(page: Page) -> Vec<Topic> {
                 ("Source", "The winning layer of a leaf. File retains the selected path and Environment retains the original variable name."),
                 ("Source.label", "Get a display label for diagnostics or command output. Defaults displays as defaults."),
             ] },
+            Topic { title: "Bind a record", entries: [
+                ("Snapshot.bind", "Pass a section path and an optional validator. Use an empty path for the root. Decoding stops at the first missing or invalid field. Validation runs only after the whole record decodes."),
+                ("Bind", "Put @derive(moon_lander.configuration.Bind) on a record with named fields. Unknown settings are ignored. Missing fields keep their declared defaults. A present value of the wrong type always fails."),
+                ("Decode", "Implement this trait for a custom field type. Built-in decoders support str, bool, i64, u16 and TimeLimit. The integer decoders reject quoted TOML numbers."),
+                ("InvalidValue", "Return a safe reason from a custom decoder. Omit the setting value, which might contain a secret."),
+                ("required_field", "Read one required field for a custom Bind implementation. The section and field form the full diagnostic path."),
+                ("override_field", "Apply a present setting to a mutable field. A missing setting leaves the typed default intact."),
+            ] },
+            Topic { title: "Validate settings", entries: [
+                ("Violation", "Return one per failed rule. Give a safe message and all relevant field names relative to the section, in the order to report them."),
+                ("Issue", "Inspect one failed rule with the resolved locations for every field it names. Validation preserves rule order."),
+                ("Location", "Pairs a full path with its winning source. A field using its record default is attributed to Defaults."),
+                ("BindingError", "Match Missing for a required path, Decode for a malformed value and its contributing sources, or Validation for all failed rules."),
+                ("BindingError.message", "Render a binding failure for a command or host. Each failed rule gets a separate line."),
+            ] },
+            Topic { title: "Parse time limits", entries: [
+                ("TimeLimit", "A duration of 1 to 2147483647 whole milliseconds. Use as a field in a derived record or parse text directly."),
+                ("TimeLimit.parse", "Write units in descending order, using h, m, s or ms or their lowercase full names. Decimal parts must resolve to whole milliseconds. For example, 1m 30.5s is 90500 milliseconds."),
+                ("TimeLimit.milliseconds", "Read the exact duration for a timer or deadline."),
+                ("TimeLimit.canonical", "Format the duration with short units and no spaces, omitting zero parts. For example, 90500 milliseconds becomes 1m30s500ms."),
+                ("TimeLimitError", "Direct parsing retains the original text and failed rule. Binding reports the path and source without echoing the input."),
+                ("TimeLimitRule", "Distinguish malformed numbers and units, ordering, precision and range failures. UnknownUnit preserves the original spelling."),
+            ] },
             Topic { title: "Handle errors", entries: [
                 ("Error", "Distinguish invalid inputs, missing and unreadable files, parse failures and invalid variable paths. InvalidToml carries the source, line and column."),
                 ("Error.message", "Format a diagnostic that identifies the failing input without including the setting value."),
@@ -121,6 +144,7 @@ priv fn type_signature(d: Declaration, docs: TypeDocs, prefix: str) -> str {
             if !line.starts_with("  ") || line.starts_with("  priv ") { continue }
             let member = line.trim().replace(prefix, "")
             if d.kind == "struct" { members.push("    pub $member") }
+            else if d.kind == "trait" { members.push("    $member") }
             else { members.push("    $member,") }
         }
         if !members.is_empty() {
@@ -157,7 +181,7 @@ priv fn catalog() -> Vec<Module> needs { std.sys.Process } fails { CatalogError 
     declarations.retain { d => d.visibility == "pub" && d.kind != "impl" }
     let args: Vec<str> = ["--frozen", "--json", "show", "--sig", "--docs"]
     for d in declarations {
-        if d.kind == "enum" || d.kind == "struct" { args.push(d.name.clone()) }
+        if d.kind == "enum" || d.kind == "struct" || d.kind == "trait" { args.push(d.name.clone()) }
     }
     let docs = std.json.decode<TypeDocs>(inspect(move args)?) catch {
         _ => fail CatalogError { message: "Cannot decode Blood’s type documentation." },
