@@ -1,0 +1,34 @@
+namespace workers
+
+test "each worker reports only its share of the job durations" {
+    provide { std.sys.Stdio.Capture } {
+        assert main() == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "Worker 1: 40 ms\nWorker 2: 60 ms\n"
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
+
+@timeout(ms: 5000)
+test "a schedule feeds a worker and concurrent requests observe all prior deliveries" {
+    let first = moon_lander.configuration.TimeLimit.parse("1ms")?
+    let last = moon_lander.configuration.TimeLimit.parse("2ms")?
+    let schedule = moon_lander.actors.Schedule.exponential(first, last, 3)?
+    provide { std.tasks.PoolTasks } {
+        let system = moon_lander.actors.System.new()
+        defer system.close()
+        let results = system.run<u64, Job, u64,
+            Result<Vec<Result<u64, moon_lander.actors.DeliveryError>>, moon_lander.actors.InvalidParallelism>,
+        >([0], account, { _ => () }) { pool =>
+            let worker = pool.next()
+            let plan = schedule
+            loop {
+                let step = plan.wait_next() catch { _ => return .Err(.Cancelled) }
+                let .Some(ms) = step else { break }
+                if (try worker.send(.Record(ms))) is .Err(error) { return .Err(error) }
+            }
+            .Ok(try moon_lander.actors.gather(4, 2) { _ => try worker.ask(.Total) })
+        }?
+        let replies = results?
+        assert replies == [.Ok(5), .Ok(5), .Ok(5), .Ok(5)]
+    }
+}

@@ -41,6 +41,8 @@ def expected_tests(suite):
     supported = dict.fromkeys(MESSAGING, "mediator")
     for case in ("concurrent", "local-limit", "call-limit", "cancel-send", "cancel-publish"):
         supported[f"@case.j2.{case}"] = "tasks"
+    for case in ("counter", "events", "gather", "schedule", "workers"):
+        supported[f"@case.j2.{case}"] = "actors"
     for prefix, capability in COMPLETE.items():
         tags = {tag for tag in required if tag.startswith(prefix)}
         if not tags:

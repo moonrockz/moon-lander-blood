@@ -1,0 +1,38 @@
+namespace workers
+
+@derive(Copy)
+priv enum Job { Record(u64), Total }
+
+priv fn account(mut elapsed: u64, move job: Job) -> moon_lander.actors.Next<u64> {
+    match job {
+        .Record(ms) => { elapsed = elapsed + ms; .Continue },
+        .Total => .Reply(elapsed),
+    }
+}
+
+priv fn totals() -> Vec<u64> needs { std.tasks.Tasks }
+    fails { moon_lander.actors.StartError, moon_lander.actors.DeliveryError } {
+    let system = moon_lander.actors.System.new()
+    defer system.close()
+    system.run<u64, Job, u64, Vec<u64>>([0, 0], account, { _ => () }) { pool => try {
+        for ms in [10u64, 20u64, 30u64, 40u64] {
+            pool.next().send(.Record(ms))?
+        }
+        let results: Vec<u64> = []
+        for _ in 0..2 { results.push(pool.next().ask(.Total)?) }
+        results
+    } }?
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    provide { std.tasks.PoolTasks } {
+        let times = totals() catch { _ => { std.sys.Stdio.eprintln("Worker pool failed"); return 1 } }
+        for i in 0..times.len() {
+            std.sys.Stdio.write_out("Worker ${i + 1}: ${times[i]} ms\n") catch { _ => {
+                std.sys.Stdio.eprintln("Could not write worker totals")
+                return 1
+            } }
+        }
+        0
+    }
+}

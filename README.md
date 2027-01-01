@@ -1,7 +1,8 @@
 # Moon-Lander for Blood
 
-`moon_lander` 0.8.0 provides an application host, typed configuration,
+`moon_lander` 0.9.0 provides an application host, typed configuration,
 request dispatch, notification publication, diagnostics and structured logging.
+Optional packages add deadlines, concurrent delivery and local actors.
 The [Moon-Lander Suite](https://github.com/moonrockz/moon-lander-suite)
 owns the hosting model in `kb/hosting.md`, the portable requirements in
 `kb/contracts.md` and the scenarios in `conformance/kit/`.
@@ -22,6 +23,8 @@ to run the site locally.
 Install the core package at `pkg/moon_lander` for hosting, configuration,
 requests, ordered publication, diagnostics and logging. Add the optional
 `pkg/moon_lander.tasks` package for deadlines, cancellation and concurrent publication.
+Use `pkg/moon_lander.actors` for local workers, schedules and bounded gather.
+Each optional package depends directly on the core.
 
 | Namespace | Start here | Example |
 | --- | --- | --- |
@@ -31,6 +34,7 @@ requests, ordered publication, diagnostics and logging. Add the optional
 | [`moon_lander.diagnostics`](pkg/moon_lander/diagnostics) | `Code.parse`, `from_config`, `from_binding` | [Match a configuration failure](examples/quickstart/diagnostics.blood) |
 | [`moon_lander.logging`](pkg/moon_lander/logging) | `Logger.write`, `Logger.report`, `Event.all_properties` | [Capture a build event](examples/quickstart/logging.blood) |
 | [`moon_lander.tasks`](pkg/moon_lander.tasks) | `send`, `publish`, `publish_concurrent` | [Limit one subscriber](examples/builds/deadlines/main.blood) or [notify all concurrently](examples/builds/main.blood) |
+| [`moon_lander.actors`](pkg/moon_lander.actors) | `System.run`, `Pool.next`, `Schedule.exponential`, `gather` | [Route jobs to two workers](examples/workers/main.blood) |
 
 Use `blood map 'moon_lander.*' --sig` from the workspace to browse the API.
 Narrow the pattern to a namespace such as `'moon_lander.configuration.*'`.
@@ -283,6 +287,21 @@ The [deadline example](examples/builds/deadlines/main.blood) gives audit a
 `Built lander` on standard output. The app treats the optional audit timeout
 as recoverable and prints `Subscriber 1 timed out after 50ms` on standard error.
 
+### Split work across two actors
+
+The [workers app](examples/workers/main.blood) records four job durations.
+Each call to `pool.next()` advances one position, so the first worker gets
+10 and 30 ms and the second gets 20 and 40 ms. Reads follow the same route.
+
+```sh
+blood_local run workers.main
+```
+
+```text
+Worker 1: 40 ms
+Worker 2: 60 ms
+```
+
 ### Compare direct dependents
 
 ```sh
@@ -347,7 +366,7 @@ cd "$consumer"
 cat > package.blood <<'BLOOD'
 Package {
     name: "shipping"
-    version: "0.8.0"
+    version: "0.9.0"
     toolchain: "0.0.30"
     caps: []
 }
@@ -464,6 +483,43 @@ blood_local pkg add "$url" --rev "$rev" --path pkg/moon_lander.tasks --caps Sche
 Provide `std.tasks.PoolTasks` in the application or test. The core package
 continues to work with `caps: []`. See the [workspace example](examples/builds/package.blood)
 for the local dependency declarations.
+
+## Run local actors
+
+In a standalone application, add `.Scheduler` to the application capabilities
+and install these two dependencies from the same revision. The example
+[manifest](examples/workers/package.blood) also grants `.Stdio` for printing.
+Commit the resulting lock file.
+
+```sh
+url=https://github.com/moonrockz/moon-lander-blood.git
+rev="$(git ls-remote "$url" refs/heads/main | cut -f1)"
+blood_local pkg add "$url" --rev "$rev" --path pkg/moon_lander
+blood_local pkg add "$url" --rev "$rev" --path pkg/moon_lander.actors --caps Scheduler
+```
+
+Provide `std.tasks.PoolTasks` and create a `moon_lander.actors.System` with
+`System.new()`. Defer `system.close()` once for the lifetime of the system.
+Pass `system.run` a nonempty list of initial states, a handler, a lifecycle
+observer and a client. Each worker owns its state and handles one message at
+a time. The observer receives `Started` and `Ended` with the same address.
+Observers for different workers can run concurrently.
+
+- Keep the reference from `pool.next()` for repeated calls to one worker.
+  Each new selection advances the round-robin cursor, including stopped workers.
+- `send` returns on acceptance. `ask` waits for its own reply behind earlier
+  accepted messages. Returning `Continue` to an ask produces `NoReply`.
+- Returning `Stop` closes that mailbox and releases pending asks with `Closed`.
+  On normal client exit or a delivery error, remaining workers drain accepted
+  messages and join before the run returns. Cancellation is cooperative.
+
+Use `Schedule.exponential(first, maximum, count)` with two checked
+`configuration.TimeLimit` values. `next_ms()` advances without sleeping.
+`wait_next()` waits for the same delay and preserves the step on cancellation.
+Both return `None` when exhausted. For independent work, `gather(count, width)`
+passes a zero-based index to each branch and returns results in input order.
+The width must be 1 through 64. The [integration test](examples/workers/main_tests.blood)
+combines scheduled sends with concurrent asks.
 
 See [coverage and follow-up work](docs/coverage.md) for the exact suite cases
 and current limits.

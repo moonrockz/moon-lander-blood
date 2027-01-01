@@ -1,0 +1,101 @@
+namespace moon_lander.actors
+
+@derive(Copy, Eq, Show)
+pub enum End { Completed, Cancelled }
+
+@derive(Copy, Eq, Show)
+pub enum Event { Started(u64), Ended { address: u64, reason: End } }
+
+/// Allocates non-repeating addresses across runs in this system.
+pub struct System { priv next: std.sync.Mutex<u64> }
+
+pub fn System.new() -> System { System { next: std.sync.Mutex.new(1u64) } }
+
+pub fn System.close(move system: System) { let _ = system.next.into_inner() }
+
+pub struct Pool<M, R> {
+    priv members: Vec<Ref<M, R>>
+    priv cursor: std.sync.Mutex<u64>
+}
+
+/// Select the next worker, wrapping in registration order.
+pub fn Pool.next<M: std.Portable, R: std.Portable>(pool: Pool<M, R>) -> view Ref<M, R> from { pool } {
+    let i = pool.cursor.with { cursor =>
+        let index = cursor
+        cursor = (cursor + 1) % pool.members.len()
+        index
+    }
+    pool.members[i]
+}
+
+@derive(Copy, Eq, Show)
+pub enum StartError { EmptyPool, AddressSpaceExhausted }
+
+priv fn release<M: std.Storable + std.Portable, R: std.Storable + std.Portable>(move pool: Pool<M, R>) {
+    let _ = pool.cursor.into_inner()
+    for actor in move pool.members {
+        actor.inbox.close_drain { move item => discard(move item) }
+    }
+}
+
+priv fn finish<M: std.Portable, R: std.Portable>(
+    pool: Pool<M, R>, move jobs: Vec<std.tasks.Task<(), std.tasks.NoError>>,
+) needs { std.tasks.Tasks } {
+    for actor in pool.members { actor.inbox.close() }
+    for job in move jobs { job.join_ok() }
+}
+
+/// Start one worker per initial state. Seal the mailboxes when the caller
+/// leaves, then join all workers before returning or forwarding a failure.
+pub fn System.run<
+    S: std.Storable + std.Shareable + std.Clone,
+    M: std.Storable + std.Portable, R: std.Storable + std.Portable, A: std.Storable + std.Portable,
+>(
+    system: System, states: [S],
+    handle: (mut S, move M) -> Next<R> from { handle },
+    observe: (Event) -> () from { observe },
+    body: (Pool<M, R>) -> Result<A, DeliveryError> from { body },
+) -> A needs { std.tasks.Tasks } fails { StartError, DeliveryError } {
+    if states.is_empty() { fail .EmptyPool }
+    let reserved: Option<u64> = system.next.with { next =>
+        if states.len() > std.u64.MAX - next { return .None }
+        let base = next
+        next = next + states.len()
+        .Some(base)
+    }
+    let .Some(first) = reserved else { fail .AddressSpaceExhausted }
+    let pool = Pool<M, R> { members: [], cursor: std.sync.Mutex.new(0u64) }
+    for i in 0..states.len() {
+        let inbox = std.sync.Channel.unbounded<Letter<M, R>>()
+        pool.members.push_linear(Ref { address: first + i, inbox })
+    }
+    defer release(move pool)
+    drive(pool, states, handle, observe, body)?
+}
+
+priv fn drive<
+    S: std.Storable + std.Shareable + std.Clone,
+    M: std.Storable + std.Portable, R: std.Storable + std.Portable, A: std.Storable + std.Portable,
+>(
+    pool: Pool<M, R>, states: [S],
+    handle: (mut S, move M) -> Next<R> from { handle },
+    observe: (Event) -> () from { observe },
+    body: (Pool<M, R>) -> Result<A, DeliveryError> from { body },
+) -> Result<A, DeliveryError> needs { std.tasks.Tasks } {
+    scope {
+        let client = fork { body(pool) }
+        let jobs: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.with_capacity(states.len())
+        for i in 0..states.len() {
+            let job = fork {
+                let address = pool.members[i].address
+                observe(.Started(address))
+                let reason = serve(pool.members[i], states[i].clone(), handle)
+                observe(.Ended { address, reason })
+            }
+            jobs.push_linear(move job)
+        }
+        let outcome = client.join_ok()
+        finish(pool, move jobs)
+        outcome
+    }
+}

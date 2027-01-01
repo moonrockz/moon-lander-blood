@@ -121,6 +121,39 @@ jobs:
           "$RUNNER_TEMP/builds" | LC_ALL=C sort > actual.txt
           printf '%s\n' 'Audit: lander completed' 'Built lander' 'tests_passed 42' | diff -u - actual.txt
 
+      - name: Check a standalone consumer without host grants
+        shell: bash
+        run: |
+          repo="$(git rev-parse --show-toplevel)"
+          rev="$(git rev-parse HEAD)"
+          consumer="$(mktemp -d)"
+          cp examples/quickstart/{hosting,configuration,mediator,diagnostics,logging}.blood "$consumer/"
+          cd "$consumer"
+          printf '%s\n' 'Package { name: "quickstart", caps: [] }' > package.blood
+          blood pkg add "file://$repo" --rev "$rev" --path pkg/moon_lander
+          blood --frozen check
+          blood --frozen lint --dead
+          blood --frozen test --engine native
+
+      - name: Check a standalone actor consumer
+        shell: bash
+        run: |
+          repo="$(git rev-parse --show-toplevel)"
+          rev="$(git rev-parse HEAD)"
+          consumer="$(mktemp -d)"
+          cp examples/workers/{main,main_tests}.blood "$consumer/"
+          cd "$consumer"
+          printf '%s\n' 'Package { name: "workers", caps: [.Scheduler, .Stdio] }' > package.blood
+          # Allow the fetched actors package to resolve its sibling from this local Git checkout.
+          export BLOOD_PKG_ALLOW_LOCAL=1
+          blood pkg add "file://$repo" --rev "$rev" --path pkg/moon_lander
+          blood pkg add "file://$repo" --rev "$rev" --path pkg/moon_lander.actors --caps Scheduler
+          blood --frozen check
+          blood --frozen test --engine native
+          blood --frozen build workers.main --release -o "$RUNNER_TEMP/workers"
+          "$RUNNER_TEMP/workers" > actual.txt
+          printf '%s\n' 'Worker 1: 40 ms' 'Worker 2: 60 ms' | diff -u - actual.txt
+
       - name: Verify the Blood Web documentation
         working-directory: site
         run: |

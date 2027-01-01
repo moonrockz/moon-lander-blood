@@ -31,7 +31,7 @@ priv fn quickstart(mut v: web.View<()>) {
     v.p { v => v.text("In your own Blood package, add the core dependency below. Commit the generated lock file to pin the revision. Your application supplies any effects for commands and service hooks.") }
     snippet(mut v, "Shell", "blood_local pkg add ${repo()}.git --branch main --path pkg/moon_lander")
     v.p { v => v.text("Copy a test from a core capability guide into your package, change the namespace to your package name and run blood_local --frozen test.") }
-    v.p { v => v.text("Cancellable requests, deadlines and concurrent publication use the optional moon_lander.tasks package. Follow the Tasks guide for its scheduler grant and hosted example.") }
+    v.p { v => v.text("Cancellable requests, deadlines and concurrent publication use the optional moon_lander.tasks package. Stateful workers and schedules use moon_lander.actors. Both optional packages require a scheduler grant.") }
     for page in capabilities() {
         v.p { v => v.link(guide_url(page)) { v => v.text("${page_name(page)} example →") } }
     }
@@ -84,6 +84,23 @@ priv fn mediator(mut v: web.View<()>, source: str) {
     v.link(guide_url(.Tasks)) { v => v.text("Run subscribers concurrently →") }
 }
 
+priv fn actors(mut v: web.View<()>, source: str) {
+    v.h2 { v => v.text("Install the actor package") }
+    v.p { v => v.text("Pin the core and actor packages to the same revision and grant .Scheduler to moon_lander.actors. This example uses .Stdio to print the totals. Run it with the native Blood pool.") }
+    snippet(mut v, "Shell", "blood_local pkg add ${repo()}.git --branch main --path pkg/moon_lander\nblood_local pkg add ${repo()}.git --branch main --path pkg/moon_lander.actors --caps Scheduler")
+    v.h2 { v => v.text("Split four jobs between two workers") }
+    v.p { v => v.text("Each initial zero gives one worker its own running total. Pool.next alternates between the two. The first worker records 10 and 30 ms, the second records 20 and 40 ms. Each Total request waits behind earlier messages in that worker’s mailbox.") }
+    snippet(mut v, "main.blood", source)
+    snippet(mut v, "Shell", "blood_local run workers.main")
+    v.h2 { v => v.text("Keep a worker’s address") }
+    v.p { v => v.text("Save the reference returned by pool.next() to send multiple messages to one worker. Pass an observer to System.run to match Started and Ended by address. The system assigns fresh addresses on the next run.") }
+    v.p { v => v.text("On client exit, workers drain accepted messages before the run returns. A handler can stop its own worker early with Stop. Pending asks then fail with Closed. Returning Continue for an ask reports NoReply and keeps the worker alive.") }
+    v.h2 { v => v.text("Schedule writes and gather reads") }
+    v.p { v => v.text("Use Schedule.exponential with two TimeLimit values and a step count. Inspect the sequence with next_ms or call wait_next before each send. With five steps starting at 3 ms and capped at 10 ms, the delays are 3, 6, 10, 10 and 10 ms.") }
+    v.p { v => v.text("Use gather to run independent requests with a concurrency limit from 1 to 64. Each branch receives an index and its result keeps that position even if a later branch finishes first.") }
+    v.link("${repo()}/blob/main/examples/workers/main_tests.blood") { v => v.text("See scheduled writes and concurrent reads →") }
+}
+
 priv fn tasks(mut v: web.View<()>, source: str, timed: str) {
     v.h2 { v => v.text("Add the optional scheduler package") }
     v.p { v => v.text("Use the same Git revision for both packages. Include .Scheduler in your application capabilities and grant it to moon_lander.tasks. The hosted example also uses .Stdio for console output.") }
@@ -128,7 +145,7 @@ priv fn logging(mut v: web.View<()>, source: str) {
 }
 
 priv fn coverage(mut v: web.View<()>) {
-    v.h2 { v => v.text("51 of 58 suite cases") }
+    v.h2 { v => v.text("56 of 58 suite cases") }
     v.p { v => v.text("The suite defines the portable contracts. The Blood check matches each supported case ID and scenario name to a passing native test at the locked suite revision.") }
     entry(mut v, "moon_lander.hosting", "All eight @case.host.* scenarios cover registration, lifecycle order, preparation, reuse, late listeners, stop requests, partial startup and failures.")
     entry(mut v, "moon_lander.configuration", "Nine @case.config.* cases cover resolution, nine @case.binding.* cases cover typed decoding and validation, five @case.time-limits.* cases cover durations and six @case.profiles.* cases cover profile selection.")
@@ -136,8 +153,9 @@ priv fn coverage(mut v: web.View<()>) {
     entry(mut v, "moon_lander.diagnostics", "@case.diagnostics.namespace and @case.diagnostics.invalid check code boundaries and rejection.")
     entry(mut v, "moon_lander.logging", "@case.logging.context and @case.logging.template check property order, types and rendering.")
     entry(mut v, "moon_lander.tasks", "@case.j2.concurrent checks overlapping delivery. The @case.j2.local-limit, @case.j2.call-limit, @case.j2.cancel-send and @case.j2.cancel-publish cases cover deadlines, caller cancellation and cleanup.")
+    entry(mut v, "moon_lander.actors", "The @case.j2.counter, @case.j2.events, @case.j2.workers, @case.j2.gather and @case.j2.schedule cases cover mailbox order, lifecycle identity, routing, concurrent branches and capped delays.")
     v.h2 { v => v.text("Remaining work") }
-    v.p { v => v.text("The seven remaining scenarios cover actors, scheduling and eventing. The current host is synchronous and uses ASCII service identifiers.") }
+    v.p { v => v.text("The two remaining scenarios cover retry delays and a hosted shipment reactor with checkpointing. The current host is synchronous and uses ASCII service identifiers.") }
     v.link("${repo()}/blob/main/docs/coverage.md") { v => v.text("Reproduce the coverage check") }
     v.h2 { v => v.text("Shared requirements") }
     v.p { v => v.text("Use the Moon-Lander Suite for the hosting model, capability contracts and scenarios across language bindings.") }
@@ -146,7 +164,7 @@ priv fn coverage(mut v: web.View<()>) {
 
 priv fn guide(mut v: web.View<()>, page: Page, example: str, timed: str) {
     let label = match page {
-        .Hosting | .Configuration | .Mediator | .Diagnostics | .Logging | .Tasks => module_name(page),
+        .Hosting | .Configuration | .Mediator | .Diagnostics | .Logging | .Tasks | .Actors => module_name(page),
         .Coverage => "Suite conformance", _ => "Getting started",
     }
     v.el("article", class: "wrap") { v =>
@@ -160,7 +178,7 @@ priv fn guide(mut v: web.View<()>, page: Page, example: str, timed: str) {
             .Quickstart => quickstart(mut v), .Hosting => hosting(mut v, example),
             .Configuration => configuration(mut v, example),
             .Diagnostics => diagnostics(mut v, example), .Logging => logging(mut v, example),
-            .Tasks => tasks(mut v, example, timed), .Mediator => mediator(mut v, example), .Coverage => coverage(mut v), .Overview | .Reference => (),
+            .Actors => actors(mut v, example), .Tasks => tasks(mut v, example, timed), .Mediator => mediator(mut v, example), .Coverage => coverage(mut v), .Overview | .Reference => (),
         }
         v.link("${base()}/#capabilities", class: "button") { v => v.text("All capabilities"); arrow(mut v) }
     }

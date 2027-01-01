@@ -1,0 +1,67 @@
+namespace moon_lander.actors
+
+test "@case.j2.gather A later branch releases the first branch" {
+    let first = std.sync.Latch.new(1)
+    let second = std.sync.Latch.new(1)
+    provide { std.tasks.PoolTasks } {
+        let values: Vec<u64> = gather(2, 2) { i =>
+            if i == 0 {
+                first.count_down()
+                if !second.wait_timeout(std.time.seconds(5)) { return 0 }
+                return 10
+            }
+            if !first.wait_timeout(std.time.seconds(5)) { return 0 }
+            second.count_down()
+            20
+        }?
+        assert values == [10, 20]
+    }
+}
+
+test "@case.j2.schedule A finite exponential schedule respects the cap" {
+    let first = moon_lander.configuration.TimeLimit.parse("3ms")?
+    let cap = moon_lander.configuration.TimeLimit.parse("10ms")?
+    let plan = Schedule.exponential(first, cap, 5)?
+    let delays: Vec<u64> = []
+    while plan.next_ms() is .Some(delay) { delays.push(delay) }
+    assert delays == [3, 6, 10, 10, 10]
+    assert plan.next_ms() is .None
+}
+
+test "gather handles empty input and rejects unsupported concurrency" {
+    provide { std.tasks.PoolTasks } {
+        let empty = gather(0, 1) { i => i }?
+        assert empty.is_empty()
+        for width in [0u64, 65u64] {
+            assert (try gather(2, width) { i => i }) == .Err(InvalidParallelism { value: width })
+        }
+        let values = gather(7, 2) { i => i * i }?
+        assert values == [0, 1, 4, 9, 16, 25, 36]
+    }
+}
+
+test "fixed delays cap the first step and reject zero emissions" {
+    let large = moon_lander.configuration.TimeLimit.parse("2147483647ms")?
+    let small = moon_lander.configuration.TimeLimit.parse("1ms")?
+    assert (try Schedule.exponential(small, large, 0)) is .Err
+    let capped = Schedule.exponential(large, small, 2)?
+    assert capped.next_ms() == .Some(1)
+    assert capped.next_ms() == .Some(1)
+    let upper = Schedule.exponential(large, large, 2)?
+    assert upper.next_ms() == .Some(2147483647)
+    assert upper.next_ms() == .Some(2147483647)
+}
+
+test "cancellation leaves the unissued step available" {
+    let delay = moon_lander.configuration.TimeLimit.parse("1ms")?
+    let plan = Schedule.exponential(delay, delay, 2)?
+    provide { std.tasks.PoolTasks } {
+        assert plan.wait_next()? == .Some(1)
+        scope {
+            std.tasks.scope_token().cancel()
+            assert (try plan.wait_next()) is .Err
+        }
+        assert plan.wait_next()? == .Some(1)
+        assert plan.wait_next()? is .None
+    }
+}
