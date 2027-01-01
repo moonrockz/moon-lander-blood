@@ -12,12 +12,21 @@ priv fn validate(server: Server) -> Vec<moon_lander.configuration.Violation> {
     []
 }
 
-test "bind a server with one environment override" {
+test "bind server settings from deployment, profile and environment" {
     let settings = moon_lander.configuration.resolve(
-        .{ app: "api", defaults: "server.port=80" },
-        .Some("server.port=8080\nserver.tls=true\nserver.shutdown_timeout='1m 30s'"),
-        [("API_SERVER__PORT", "8443")],
+        .{
+            app: "api", defaults: "server.port=80",
+            deployment: .Some(.{}), profiles: .Some(.{}),
+        },
+        .Some("server.port=8080\nprofiles.active=['batch']"),
+        [("API_ENVIRONMENT", "Production"), ("API_SERVER__PORT", "8443")],
+        [
+            ("api.Production.toml", "server.tls=true"),
+            ("api.profile.batch.toml", "server.shutdown_timeout='1m 30s'"),
+        ],
     )?
+    let .Some(profiles) = settings.profiles else { assert false; return }
+    assert profiles.active == ["batch"]
     let server = settings.bind<Server>("server", .Some(validate))?
     assert server.port == 8443
     assert server.tls
