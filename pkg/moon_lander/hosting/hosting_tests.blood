@@ -272,3 +272,18 @@ test "a request without a code keeps the application code and beats later reques
     )
     assert out.reason == .Requested && out.code == 42
 }
+
+@derive(Copy)
+priv enum SinkError { Closed }
+
+test "lifecycle logging respects the threshold and forwards a failed sink" {
+    let logger = moon_lander.logging.Logger { category: "app", minimum: .Warning }
+    let event = Event.Stopping
+    event.log(logger) { _ => assert false }
+    logger.minimum = .Information
+    let result = try event.log(logger) { record =>
+        assert record.property("Phase") is .Some(.Str { value: "stopping" })
+        fail SinkError.Closed
+    }
+    assert result is .Err(.Closed)
+}

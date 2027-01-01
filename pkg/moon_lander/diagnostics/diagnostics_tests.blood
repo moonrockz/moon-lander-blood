@@ -36,3 +36,33 @@ test "binding diagnostics keep each rule and its related sources" {
     assert errors[0].locations == [Location { path: "pool.min", source: "app.toml" }, Location { path: "pool.max", source: "APP_POOL__MAX" }]
     assert errors[1].message == "Empty"
 }
+
+test "configuration adapters produce checked codes and keep field origins" {
+    let cases: Vec<(moon_lander.configuration.Error, str)> = [
+        (.InvalidApp, "config.invalid-app"),
+        (.UnsupportedFile("x"), "config.file.unsupported"),
+        (.MissingFile("x"), "config.file.missing"),
+        (.UnreadableFile("x"), "config.file.unreadable"),
+        (.InvalidToml { source: .Defaults, line: 1, column: 1 }, "config.invalid-toml"),
+        (.InvalidVariable("APP_X"), "config.invalid-variable"),
+        (.Control { path: "profiles", source: "APP_PROFILES", rule: "empty" }, "config.control"),
+    ]
+    for (error, name) in cases {
+        let problem = from_config(error)
+        assert problem.code == Code.parse(name)?
+        assert problem.message == error.message()
+        if error is .Control { .. } {
+            assert problem.locations == [Location { path: "profiles", source: "APP_PROFILES" }]
+        }
+    }
+    let missing = from_binding(.Missing("pool.min"))
+    assert missing[0].code == Code.parse("config.binding.missing")?
+    let decode = from_binding(.Decode {
+        path: "pool.min", reason: "Expected integer", sources: [.Defaults, .File("app.toml")],
+    })
+    assert decode[0].code == Code.parse("config.binding.decode")?
+    assert decode[0].locations == [
+        Location { path: "pool.min", source: "defaults" },
+        Location { path: "pool.min", source: "app.toml" },
+    ]
+}
