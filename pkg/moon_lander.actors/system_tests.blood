@@ -125,14 +125,20 @@ test "an empty pool is rejected before the client runs" {
     provide { std.tasks.PoolTasks } {
         let system = System.new()
         defer system.close()
+        let called = std.sync.Mutex.new(false)
+        defer { let _ = called.into_inner() }
         let rejected = try {
-            let _ = system.run<u64, Message, u64, ()>([], counter, { _ => () }) { _ => .Ok(()) }?
+            let _ = system.run<u64, Message, u64, ()>([], counter, { _ => () }) { _ =>
+                called.with { flag => flag = true }
+                .Ok(())
+            }?
             false
         } catch {
             StartError.EmptyPool => true,
             _ => ?,
         }
         assert rejected
+        assert !called.with { flag => flag }
     }
 }
 
@@ -172,5 +178,22 @@ test "cancelling the run releases idle workers and rejects further asks" {
             assert cancelled
         }
         assert events.with { log => log.clone() } == [Event.Started(1), .Ended { address: 1, reason: .Cancelled }]
+    }
+}
+
+@timeout(ms: 5000)
+test "overlapping asks each receive the reply for their own message" {
+    provide { std.tasks.PoolTasks } {
+        let system = System.new()
+        defer system.close()
+        let replies = system.run<(), u64, u64, Result<Vec<Result<u64, DeliveryError>>, InvalidParallelism>>(
+            [()], { _, move id => .Reply(id) }, { _ => () },
+        ) { pool =>
+            let worker = pool.next()
+            .Ok(try gather(32, 4) { index => try worker.ask(index) })
+        }?
+        let values = replies?
+        assert values.len() == 32
+        for i in 0..values.len() { assert values[i] == .Ok(i) }
     }
 }
