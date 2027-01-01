@@ -12,9 +12,10 @@ It uses Blood's pure `toml` package. Your application supplies the effects
 used by file loading, hooks and commands.
 
 The [documentation site](https://moonrockz.github.io/moon-lander-blood/)
-includes a quickstart, API guides and a summary of suite coverage. The
-examples on all three API pages run as part of the workspace
-tests. See the [Blood Web build instructions](site/README.md) to run it locally.
+includes a quickstart, tested guides and a summary of suite coverage.
+Search the [API reference](https://moonrockz.github.io/moon-lander-blood/api/)
+by symbol or namespace, or follow the [Blood Web build instructions](site/README.md)
+to run the site locally.
 
 ## Find a capability
 
