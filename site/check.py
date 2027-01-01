@@ -85,8 +85,9 @@ def check_reference(pages):
 def main():
     pages = {urljoin(BASE, file.parent.relative_to(ROOT).as_posix() + "/"): Page(file)
              for file in ROOT.rglob("index.html")}
-    required = {BASE + route for route in ("", "quickstart/", "hosting/", "configuration/", "mediator/", "coverage/")}
-    required.update(BASE + "api/" + route for route in ("", "hosting/", "configuration/", "mediator/"))
+    capabilities = ("hosting", "configuration", "mediator", "diagnostics", "logging")
+    required = {BASE + route for route in ("", "quickstart/", "coverage/", "api/")}
+    required.update(BASE + prefix + name + "/" for name in capabilities for prefix in ("", "api/"))
     assert required <= pages.keys(), f"Missing pages {required - pages.keys()}"
     count = check_reference(pages)
     sitemap = ElementTree.parse(ROOT / "sitemap.xml")
@@ -109,7 +110,7 @@ def main():
                 assert (ROOT / path.removeprefix(BASE)).is_file(), f"Missing {link} on {url}"
     for asset in re.findall(r'url\(([^)]+)\)', (ROOT / "style.css").read_text()):
         assert (ROOT / asset.strip('"\'')).is_file(), f"Missing CSS asset {asset}"
-    for name in ("hosting", "configuration", "mediator"):
+    for name in capabilities:
         source = HERE.parent / f"examples/quickstart/{name}.blood"
         assert source.read_text() in pages[BASE + name + "/"].copies, f"Stale {name} example"
     print(f"Verified {len(pages)} pages, {count} API symbols, links, assets, themes and highlighted code")

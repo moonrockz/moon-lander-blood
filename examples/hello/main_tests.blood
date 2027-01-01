@@ -66,3 +66,32 @@ test "an invalid selector fails host preparation without command output" {
         assert std.sys.Stdio.Capture.stderr_text()? == "Invalid profiles in HELLO_PROFILES (empty element)\n"
     }
 }
+
+test "trace sends lifecycle records to stderr in host order" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.Test.set("MOON_LANDER_TRACE", "1")
+        assert cli() == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "Hello, world! (from defaults)\n"
+        assert std.sys.Stdio.Capture.stderr_text()? == "[hello] Host started\n[hello] Host stopping\n[hello] Host stopped\n"
+    }
+}
+
+test "trace reports a missing file code before startup" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.Test.set("MOON_LANDER_TRACE", "1")
+        std.sys.Env.Test.push_arg("missing.toml")
+        assert cli() == 2
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert std.sys.Stdio.Capture.stderr_text()? == "[hello] config.file.missing\nConfiguration file missing.toml was not found\n"
+    }
+}
+
+test "trace identifies a decode failure without echoing the rejected value" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.Test.set("MOON_LANDER_TRACE", "1")
+        std.sys.Env.Test.set("HELLO_GREETING__NAME", "[\"secret\"]")
+        assert cli() == 2
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert std.sys.Stdio.Capture.stderr_text()? == "[hello] config.binding.decode\nExpected text at greeting.name from HELLO_GREETING__NAME\n"
+    }
+}

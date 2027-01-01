@@ -1,0 +1,12 @@
+namespace moon_lander.hosting
+
+/// Opt into structured lifecycle events from the observer passed to Host.run.
+pub fn Event.log(
+    event: Event, logger: moon_lander.logging.Logger,
+    sink: (moon_lander.logging.Event) -> () from { sink } fails E,
+) fails E {
+    let phase = match event {
+        .Started => "started", .Stopping => "stopping", .Stopped => "stopped",
+    }
+    logger.write(.Information, "Host {Phase}", [.Str { value: phase }]) { record => sink(record)? }?
+}

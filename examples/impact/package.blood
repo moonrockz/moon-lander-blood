@@ -1,6 +1,6 @@
 Package {
     name: "impact"
-    version: "0.5.0"
+    version: "0.6.0"
     entry: "impact.main"
     caps: [.Env, .Fs, .Stdio]
     deps: [Dep { name: "moon_lander", source: .Path { path: "../../pkg/moon_lander" } }]

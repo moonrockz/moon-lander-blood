@@ -30,7 +30,7 @@ priv fn quickstart(mut v: web.View<()>) {
     v.h2 { v => v.text("Add the library") }
     v.p { v => v.text("In your own Blood package, add the single dependency below. Commit the generated lock file to pin the revision. Your application supplies any effects for commands and service hooks.") }
     snippet(mut v, "Shell", "blood_local pkg add ${repo()}.git --branch main --path pkg/moon_lander")
-    v.p { v => v.text("Copy a test from Hosting, Configuration or Mediator into your package, change the namespace to your package name and run blood_local --frozen test.") }
+    v.p { v => v.text("Copy a test from any capability guide into your package, change the namespace to your package name and run blood_local --frozen test.") }
     for page in capabilities() {
         v.p { v => v.link(guide_url(page)) { v => v.text("${page_name(page)} example →") } }
     }
@@ -79,14 +79,35 @@ priv fn mediator(mut v: web.View<()>, source: str) {
     snippet(mut v, "mediator.blood", source)
 }
 
+priv fn diagnostics(mut v: web.View<()>, source: str) {
+    v.h2 { v => v.text("Route a configuration failure") }
+    v.p { v => v.text("Match a family of codes without parsing an error message. Dots and hyphens both mark boundaries. The prefix config.file matches config.file.missing and excludes config.filename.") }
+    snippet(mut v, "diagnostics.blood", source)
+    v.h2 { v => v.text("Keep related fields together") }
+    v.p { v => v.text("Use from_config for loading errors and from_binding for typed settings. A failed validation produces one diagnostic per rule, with the full path and winning source for every related field. Keep rejected values out of custom messages.") }
+    v.link(guide_url(.Logging)) { v => v.text("Send a diagnostic to a logging sink →") }
+}
+
+priv fn logging(mut v: web.View<()>, source: str) {
+    v.h2 { v => v.text("Capture a structured event") }
+    v.p { v => v.text("The build runs on Linux and targets WebAssembly. Both properties are named Target. Only the argument supplied to write fills the template hole.") }
+    snippet(mut v, "logging.blood", source)
+    v.h2 { v => v.text("Choose what reaches the sink") }
+    v.p { v => v.text("Each logger defaults to Information. Check enabled before computing expensive arguments. The sink runs inline and keeps the caller’s effects and failures. Use report to keep a diagnostic code and its locations with the literal message.") }
+    v.p { v => v.text("The hello example passes a sink to Event.log in the host observer and to Logger.report on preparation failures. Enable tracing to see the records on standard error.") }
+    snippet(mut v, "Shell", "MOON_LANDER_TRACE=1 blood_local run hello.main")
+}
+
 priv fn coverage(mut v: web.View<()>) {
-    v.h2 { v => v.text("40 of 58 suite cases") }
+    v.h2 { v => v.text("44 of 58 suite cases") }
     v.p { v => v.text("The suite defines the portable contracts. The Blood check matches each supported case ID and scenario name to a passing native test at the locked suite revision.") }
     entry(mut v, "moon_lander.hosting", "All eight @case.host.* scenarios cover registration, lifecycle order, preparation, reuse, late listeners, stop requests, partial startup and failures.")
     entry(mut v, "moon_lander.configuration", "Nine @case.config.* cases cover resolution, nine @case.binding.* cases cover typed decoding and validation, five @case.time-limits.* cases cover durations and six @case.profiles.* cases cover profile selection.")
     entry(mut v, "moon_lander.mediator", "Three messaging scenarios pass — @case.j2.reply, @case.j2.reject and @case.j2.nested.")
+    entry(mut v, "moon_lander.diagnostics", "@case.diagnostics.namespace and @case.diagnostics.invalid check code boundaries and rejection.")
+    entry(mut v, "moon_lander.logging", "@case.logging.context and @case.logging.template check property order, types and rendering.")
     v.h2 { v => v.text("Remaining work") }
-    v.p { v => v.text("The 18 remaining scenarios cover diagnostics, logging, cancellation, publication, actors and eventing. The current host is synchronous and uses ASCII service identifiers.") }
+    v.p { v => v.text("The 14 remaining scenarios cover cancellation, publication, actors and eventing. The current host is synchronous and uses ASCII service identifiers.") }
     v.link("${repo()}/blob/main/docs/coverage.md") { v => v.text("Reproduce the coverage check") }
     v.h2 { v => v.text("Shared requirements") }
     v.p { v => v.text("Use the Moon-Lander Suite for the hosting model, capability contracts and scenarios across language bindings.") }
@@ -95,7 +116,7 @@ priv fn coverage(mut v: web.View<()>) {
 
 priv fn guide(mut v: web.View<()>, page: Page, example: str) {
     let label = match page {
-        .Hosting => "moon_lander.hosting", .Configuration => "moon_lander.configuration", .Mediator => "moon_lander.mediator",
+        .Hosting | .Configuration | .Mediator | .Diagnostics | .Logging => module_name(page),
         .Coverage => "Suite conformance", _ => "Getting started",
     }
     v.el("article", class: "wrap") { v =>
@@ -108,6 +129,7 @@ priv fn guide(mut v: web.View<()>, page: Page, example: str) {
         match page {
             .Quickstart => quickstart(mut v), .Hosting => hosting(mut v, example),
             .Configuration => configuration(mut v, example),
+            .Diagnostics => diagnostics(mut v, example), .Logging => logging(mut v, example),
             .Mediator => mediator(mut v, example), .Coverage => coverage(mut v), .Overview | .Reference => (),
         }
         v.link("${base()}/#capabilities", class: "button") { v => v.text("All capabilities"); arrow(mut v) }

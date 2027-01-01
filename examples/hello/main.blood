@@ -12,17 +12,37 @@ priv fn validate(settings: Settings) -> Vec<moon_lander.configuration.Violation>
 
 priv struct Greeting { priv name: str, priv source: str }
 
-priv fn prepare(file: Option<str>) -> Result<Greeting, moon_lander.hosting.HostError> needs { std.sys.Fs, std.sys.Env } {
+priv fn trace(event: moon_lander.logging.Event) needs { std.sys.Stdio } {
+    if event.diagnostic is .Some(problem) {
+        std.sys.Stdio.eprintln("[${event.category}] ${problem.code.text()}")
+    } else {
+        std.sys.Stdio.eprintln("[${event.category}] ${event.message}")
+    }
+}
+
+priv fn prepare(file: Option<str>, logger: Option<moon_lander.logging.Logger>) -> Result<Greeting, moon_lander.hosting.HostError> needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let settings = moon_lander.configuration.load(.{
         app: "hello"
         deployment: .Some(.{})
         profiles: .Some(.{})
         file: file.clone()
     }, std.sys.Env.vars()) { path => try std.sys.Fs.read(path) } catch {
-        error => return .Err(.Configuration(error.message())),
+        error => {
+            if logger is .Some(log) {
+                log.report(moon_lander.diagnostics.from_config(error)) { event => trace(event) }
+            }
+            return .Err(.Configuration(error.message()))
+        },
     }
     let greeting = settings.bind<Settings>("greeting", .Some(validate)) catch {
-        error => return .Err(.Configuration(error.message())),
+        error => {
+            if logger is .Some(log) {
+                for problem in moon_lander.diagnostics.from_binding(error) {
+                    log.report(problem) { event => trace(event) }
+                }
+            }
+            return .Err(.Configuration(error.message()))
+        },
     }
     let source = if settings.lookup("greeting.name") is .Some(entry) { entry.source.label() } else { "defaults" }
     .Ok(Greeting { name: greeting.name, source })
@@ -35,10 +55,15 @@ priv fn cli() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
         return 2
     }
     let file: Option<str> = if args.is_empty() { .None } else { .Some(args[0].clone()) }
+    let logger: Option<moon_lander.logging.Logger> = if std.sys.Env.var_non_empty("MOON_LANDER_TRACE") == .Some("1") {
+        .Some(.{ category: "hello" })
+    } else { .None }
     let host = moon_lander.hosting.Host.new<()>()
     let outcome = host.run<(), Greeting>(
-        { => prepare(file) },
-        { _, _ => () },
+        { => prepare(file, logger) },
+        { _, event =>
+            if logger is .Some(log) { event.log(log) { record => trace(record) } }
+        },
         { _, _, _ => .Ok(()) },
         { run =>
             std.sys.Stdio.write_out("Hello, ${run.services.name}! (from ${run.services.source})\n") catch {

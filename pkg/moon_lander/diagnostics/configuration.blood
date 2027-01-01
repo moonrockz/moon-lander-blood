@@ -1,0 +1,42 @@
+namespace moon_lander.diagnostics
+
+/// Describe a failed load without including the file contents or variable value.
+pub fn from_config(error: moon_lander.configuration.Error) -> Diagnostic {
+    let raw = match error {
+        .InvalidApp => "config.invalid-app",
+        .UnsupportedFile(_) => "config.file.unsupported",
+        .MissingFile(_) => "config.file.missing",
+        .UnreadableFile(_) => "config.file.unreadable",
+        .InvalidToml { .. } => "config.invalid-toml",
+        .InvalidVariable(_) => "config.invalid-variable",
+        .Control { .. } => "config.control",
+    }
+    let diagnostic = Diagnostic { code: Code { raw }, message: error.message() }
+    if error is .Control { path, source, .. } {
+        diagnostic.locations.push(.{ path: path.clone(), source: source.clone() })
+    }
+    diagnostic
+}
+
+/// Keep all related locations. Custom validators and decoders supply safe messages.
+pub fn from_binding(error: moon_lander.configuration.BindingError) -> Vec<Diagnostic> {
+    match error {
+        .Missing(path) => [Diagnostic { code: Code { raw: "config.binding.missing" }, message: "Missing $path" }],
+        .Decode { path, reason, sources } => {
+            let locations: Vec<Location> = []
+            for source in sources { locations.push(.{ path: path.clone(), source: source.label() }) }
+            [Diagnostic { code: Code { raw: "config.binding.decode" }, message: reason.clone(), locations }]
+        },
+        .Validation(issues) => {
+            let results: Vec<Diagnostic> = []
+            for issue in issues {
+                let locations: Vec<Location> = []
+                for field in issue.locations {
+                    locations.push(.{ path: field.path.clone(), source: field.source.label() })
+                }
+                results.push(.{ code: Code { raw: "config.binding.validation" }, message: issue.message.clone(), locations })
+            }
+            results
+        },
+    }
+}

@@ -1,0 +1,81 @@
+namespace moon_lander.logging
+
+test "@case.logging.context Keep context separate from a bound property" {
+    let root = Logger { category: "build" }
+    let logger = root.with_property("Target", .Str { value: "linux" })
+    let events: Vec<Event> = []
+    logger.write(.Information, "Building {Target}", [.Str { value: "wasm" }]) { event =>
+        events.push(event.clone())
+    }
+    assert events.len() == 1
+    assert events[0].message == "Building wasm"
+    assert events[0].property("Target") is .Some(.Str { value: "wasm" })
+    assert events[0].all_properties() == [
+        Property { name: "Target", value: .Str { value: "linux" } },
+        Property { name: "Target", value: .Str { value: "wasm" } },
+    ]
+    assert root.context.is_empty()
+}
+
+test "@case.logging.template Preserve an unbound hole and escaped braces" {
+    let logger = Logger { category: "build" }
+    let events: Vec<Event> = []
+    logger.write(.Information, "Count {{n}} {Count} {Missing}", [std.json.Value.from_i64(3)]) { event =>
+        events.push(event.clone())
+    }
+    assert events.len() == 1
+    assert events[0].message == "Count {n} 3 {Missing}"
+    assert events[0].properties.len() == 1
+    assert events[0].properties[0].name == "Count"
+    assert events[0].properties[0].value.as_i64() == .Some(3)
+}
+
+test "duplicate holes retain positional values and display the first one" {
+    let logger = Logger { category: "test" }
+    let template = "🌓 {{{x}}} {x} {x} {bad hole} {} {"
+    let events: Vec<Event> = []
+    logger.write(.Warning, template, [.Bool { value: true }, .Null]) { event => events.push(event.clone()) }
+    assert events[0].template == template
+    assert events[0].message == "🌓 {true} true true {bad hole} {} {"
+    assert events[0].properties.len() == 2
+    assert events[0].properties[1].value is .Null
+}
+
+test "context never fills a missing hole and extra values are ignored" {
+    let root = Logger { category: "app" }
+    let logger = root.with_property("Only", .Null).with_property("Inner", .Null)
+    let events: Vec<Event> = []
+    logger.write(.Information, "{Only}", []) { event => events.push(event.clone()) }
+    logger.write(.Information, "No holes", [.Null]) { event => events.push(event.clone()) }
+    assert events[0].message == "{Only}"
+    assert events[0].all_properties() == logger.context
+    assert events[1].properties.is_empty()
+}
+
+@derive(Copy)
+priv enum WriteError { Offline }
+
+test "disabled levels skip the sink and enabled writes propagate sink failures" {
+    let logger = Logger { category: "app", minimum: .Warning }
+    let calls = 0u32
+    logger.write(.Information, "filtered", []) { _ => calls = calls + 1 }
+    assert calls == 0
+    let result = try logger.write(.Warning, "visible", []) { _ =>
+        calls = calls + 1
+        fail WriteError.Offline
+    }
+    assert result is .Err(.Offline)
+    assert calls == 1
+}
+
+test "report keeps the diagnostic and treats its message literally" {
+    let logger = Logger { category: "app" }
+    let diagnostic = moon_lander.diagnostics.from_config(.MissingFile("{{file}}.toml"))
+    let events: Vec<Event> = []
+    logger.report(diagnostic) { event => events.push(event.clone()) }
+    let .Some(saved) = events[0].diagnostic.clone() else { assert false; return }
+    assert saved == diagnostic
+    assert events[0].message == "Configuration file {{file}}.toml was not found"
+    assert events[0].level == .Error
+    assert events[0].category == "app"
+}

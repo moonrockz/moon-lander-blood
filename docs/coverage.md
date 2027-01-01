@@ -1,4 +1,4 @@
-# Moon-Lander 0.5.0 coverage on Blood 0.0.30
+# Moon-Lander 0.6.0 coverage on Blood 0.0.30
 
 ## Verify the binding
 
@@ -30,10 +30,13 @@ Gherkin steps or establish parity with another language.
 | [Time limits](../pkg/moon_lander/configuration/time_limit_tests.blood) | All five `@case.time-limits.*` examples in `time_limits.feature` |
 | [Profiles](../pkg/moon_lander/configuration/profiles_tests.blood) | All six `@case.profiles.*` examples in `profiles.feature` |
 | [Mediator](../pkg/moon_lander/mediator/mediator_tests.blood) | `@case.j2.reply`, `@case.j2.reject` and `@case.j2.nested` in `messaging.feature` |
+| [Diagnostics](../pkg/moon_lander/diagnostics/diagnostics_tests.blood) | `@case.diagnostics.namespace` and `@case.diagnostics.invalid` in `observability.feature` |
+| [Logging](../pkg/moon_lander/logging/logging_tests.blood) | `@case.logging.context` and `@case.logging.template` in `observability.feature` |
 
 The [hello tests](../examples/hello/main_tests.blood) cover successful
-preparation and failure before command output. They use in-memory files,
-controlled variables and captured streams.
+preparation and failure before command output. They check lifecycle order
+and diagnostic codes on standard error with tracing enabled. They use
+in-memory files, controlled variables and captured streams.
 
 The [impact tests](../examples/impact/main_tests.blood) use an in-memory
 filesystem and captured streams to exercise the hosted CLI, including help,
@@ -42,7 +45,7 @@ both report formats.
 
 ## Gaps
 
-The binding covers 40 of 58 shared cases. The synchronous host accepts
+The binding covers 44 of 58 shared cases. The synchronous host accepts
 ASCII service identifiers, using a letter first and letters, digits,
 underscores, hyphens and dots thereafter. It rejects trailing dots, reserved
 device names and names over 128 bytes. Unicode service names, process
@@ -60,12 +63,17 @@ Applications supply validation rules and decoders for additional types.
 Decoding reports the first invalid field. Validation collects all failed rules.
 Time limits parse to whole milliseconds. The host does not enforce them.
 
-The other 18 cases cover diagnostics, logging, publication, cancellation,
-actors and eventing. The impact fixture covers direct dependency labels
+Diagnostics cover checked codes, messages and field locations. Suppression
+rules and bounded collections remain open. Loggers filter by minimum level
+and call synchronous application sinks. Category override rules, asynchronous
+delivery and file rotation remain outside this version.
+
+The other 14 cases cover publication, cancellation, actors and eventing.
+The impact fixture covers direct dependency labels
 only. RDF and graph traversal belong to the consuming product.
 
 ## Follow-up work
 
 1. Exercise a real Mission Control adapter in its own repository.
 2. Qualify runtime-specific hosting capabilities against further suite examples.
-3. Cover ML-1c diagnostics and structured logging.
+3. Extend the mediator to ordered and concurrent publication under ML-2b.

@@ -1,0 +1,15 @@
+namespace quickstart
+
+test "capture a build event in memory" {
+    let build = moon_lander.logging.Logger { category: "build" }
+    let logger = build.with_property("Target", .Str { value: "linux" })
+    let events: Vec<moon_lander.logging.Event> = []
+    logger.write(.Information, "Building {Target} ({Count})", [
+        .Str { value: "wasm" }, std.json.Value.from_i64(3),
+    ]) { event => events.push(event.clone()) }
+
+    assert events.len() == 1
+    assert events[0].message == "Building wasm (3)"
+    assert events[0].context[0].value.as_str() == .Some("linux")
+    assert events[0].properties[1].value.as_i64() == .Some(3)
+}

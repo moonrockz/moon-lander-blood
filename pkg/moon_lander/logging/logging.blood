@@ -1,0 +1,83 @@
+namespace moon_lander.logging
+
+@derive(Copy, Eq, Show)
+pub enum Level { Trace, Debug, Information, Warning, Error, Critical }
+
+priv fn rank(level: Level) -> u8 {
+    match level {
+        .Trace => 0, .Debug => 1, .Information => 2,
+        .Warning => 3, .Error => 4, .Critical => 5,
+    }
+}
+
+@derive(Eq, Show)
+pub struct Property { pub name: str, pub value: std.json.Value }
+
+/// Context is ordered from outer to inner. Only positional arguments bind holes.
+pub struct Event {
+    pub category: str
+    pub level: Level
+    pub template: str
+    pub message: str
+    pub context: Vec<Property>
+    pub properties: Vec<Property> = []
+    pub diagnostic: Option<moon_lander.diagnostics.Diagnostic> = .None
+}
+
+/// Return every occurrence in order, including duplicate names.
+pub fn Event.all_properties(event: Event) -> Vec<Property> {
+    let result = event.context.clone()
+    for property in event.properties { result.push(property.clone()) }
+    result
+}
+
+/// The first binding wins for display. Context never supplies a missing value.
+pub fn Event.property(event: Event, name: str) -> Option<std.json.Value> {
+    for item in event.properties {
+        if item.name == name { return .Some(item.value.clone()) }
+    }
+    .None
+}
+
+pub struct Logger {
+    pub category: str
+    pub minimum: Level = .Information
+    pub context: Vec<Property> = []
+}
+
+pub fn Logger.with_property(logger: Logger, name: str, value: std.json.Value) -> Logger {
+    let child = logger.clone()
+    child.context.push(.{ name: name.clone(), value: value.clone() })
+    child
+}
+
+pub fn Logger.enabled(logger: Logger, level: Level) -> bool {
+    rank(level) >= rank(logger.minimum)
+}
+
+/// Filter before rendering. The caller supplies the sink, its effects and any failure.
+pub fn Logger.write(
+    logger: Logger, level: Level, template: str, values: [std.json.Value],
+    sink: (Event) -> () from { sink } fails E,
+) fails E {
+    if !logger.enabled(level) { return }
+    let event = Event {
+        category: logger.category.clone(), level, template: template.clone(),
+        message: "", context: logger.context.clone(),
+    }
+    bind(mut event, template, values)
+    sink(event)?
+}
+
+/// A diagnostic message is literal text, even when it contains braces.
+pub fn Logger.report(
+    logger: Logger, diagnostic: moon_lander.diagnostics.Diagnostic,
+    sink: (Event) -> () from { sink } fails E,
+) fails E {
+    if !logger.enabled(.Error) { return }
+    sink(Event {
+        category: logger.category.clone(), level: .Error, template: "",
+        message: diagnostic.message.clone(), context: logger.context.clone(),
+        diagnostic: .Some(diagnostic.clone()),
+    })?
+}
