@@ -1,8 +1,8 @@
 # Moon-Lander for Blood documentation
 
 The [builder](builder/main.blood) renders a static site with
-[Blood Web](https://github.com/anomalyco/blood-web/tree/e0bcb2ca9cf91076653179434d17bd2b7ecc718e).
-Its [workspace](workspace.blood) pins Blood 0.0.28 and its
+[Blood Web](https://github.com/anomalyco/blood-web/tree/8c85c3e72a82c64792a0ede1a312526b9948f596).
+Its [workspace](workspace.blood) pins Blood 0.0.30 and its
 [lock file](package.lock) pins the web and syntax packages separately from the framework.
 Only pages with copy buttons load the Blood Web tap runtime.
 The [highlighter](builder/highlight.blood) uses Blood's syntax lexer at build
@@ -19,7 +19,7 @@ complete API index and per-symbol links. Filtering requires JavaScript.
 From the repository root with Git, mise and Python 3.10+ available, run
 
 ```sh
-blood_local() { mise x github:anomalyco/blood@0.0.28 -- blood "$@"; }
+blood_local() { mise x github:anomalyco/blood@0.0.30 -- blood "$@"; }
 blood_local pkg fetch
 cd site
 blood_local pkg fetch

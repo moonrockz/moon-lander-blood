@@ -23,8 +23,8 @@ priv fn entry(mut v: web.View<()>, symbol: str, detail: str) {
 
 priv fn quickstart(mut v: web.View<()>) {
     v.h2 { v => v.text("Run the compare command") }
-    v.p { v => v.text("With Git and mise installed, clone the repository. The shell function selects Blood 0.0.28 for this session.") }
-    snippet(mut v, "Shell", "git clone ${repo()}.git\ncd moon-lander-blood\nblood_local() { mise x github:anomalyco/blood@0.0.28 -- blood \"$@\"; }\nblood_local pkg fetch\nblood_local test\nblood_local run impact.main -- compare examples/impact/harbor Bot 'Human agent'")
+    v.p { v => v.text("With Git and mise installed, clone the repository. The shell function selects Blood 0.0.30 for this session.") }
+    snippet(mut v, "Shell", "git clone ${repo()}.git\ncd moon-lander-blood\nblood_local() { mise x github:anomalyco/blood@0.0.30 -- blood \"$@\"; }\nblood_local pkg fetch\nblood_local test\nblood_local run impact.main -- compare examples/impact/harbor Bot 'Human agent'")
     v.p { v => v.text("Both labels share First reply time. Only Human agent lists First human reply time. Add --json for a structured report.") }
     v.link("${repo()}/blob/main/examples/impact/main.blood") { v => v.text("Read the impact application") }
     v.h2 { v => v.text("Add the library") }
@@ -51,7 +51,7 @@ priv fn configuration(mut v: web.View<()>, source: str) {
     v.p { v => v.text("The API server starts with a default port of 80. The file sets the port to 8080 and enables TLS. An environment variable changes only the port to 8443. Both settings retain their own sources.") }
     snippet(mut v, "configuration.blood", source)
     v.h2 { v => v.text("Load settings during host preparation") }
-    v.p { v => v.text("From the repository root, try the greeting example with Blood 0.0.28. The host prepares the greeting once. A missing selected file or a non-text name stops the run before the command prints anything.") }
+    v.p { v => v.text("From the repository root, try the greeting example with Blood 0.0.30. The host prepares the greeting once. A missing selected file or a non-text name stops the run before the command prints anything.") }
     snippet(mut v, "Shell", "blood run hello.main\nblood run hello.main -- examples/hello/hello.toml\nHELLO_GREETING__NAME=Ada blood run hello.main -- examples/hello/hello.toml")
     v.p { v => v.text("With no project file or existing overrides, the three runs print world, Grace and Ada. Each greeting names the source that supplied it.") }
     v.link("${repo()}/blob/main/examples/hello/main.blood") { v => v.text("Read the hosted greeting example") }
