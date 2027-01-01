@@ -1,0 +1,144 @@
+namespace moon_lander.configuration
+
+/// Defaults are inline TOML. Selecting a file replaces the optional <app>.toml.
+pub struct Options {
+    pub app: str
+    pub defaults: str = ""
+    pub file: Option<str> = .None
+}
+
+@derive(Eq, Show)
+pub enum Source { Defaults, File(str), Environment(str) }
+
+@derive(Eq, Show)
+pub enum Error {
+    InvalidApp, UnsupportedFile(str), MissingFile(str), UnreadableFile(str),
+    InvalidToml { source: Source, line: u64, column: u64 },
+    InvalidVariable(str),
+}
+
+/// Arrays are atomic. Objects inside them retain their member names and values.
+pub enum Value {
+    Text(str), Boolean(bool), Integer(i64), Float(f64), DateTime(str),
+    JsonNumber(str), Array(Vec<Value>), Object(Vec<(str, Value)>), Null,
+}
+
+pub struct Setting { pub value: Value, pub source: Source }
+
+/// Only leaves have a single winning source.
+priv struct Branch {
+    priv key: str
+    priv leaf: Option<Setting> = .None
+    priv children: Vec<Branch> = []
+}
+
+pub struct Snapshot { priv root: Branch }
+
+/// Look up a leaf by literal path segments, including keys that contain dots.
+pub fn Snapshot.at(snapshot: Snapshot, parts: [str]) -> Option<Setting> {
+    find(snapshot.root, parts)
+}
+
+priv fn find(node: Branch, parts: [str]) -> Option<Setting> {
+    if parts.is_empty() { return node.leaf.clone() }
+    for child in node.children {
+        if child.key == parts[0] { return find(child, parts[1..]) }
+    }
+    .None
+}
+
+/// Look up a leaf by a dotted path.
+pub fn Snapshot.lookup(snapshot: Snapshot, path: str) -> Option<Setting> {
+    snapshot.at(path.split("."))
+}
+
+priv fn child_index(mut node: Branch, key: str) -> u64 {
+    node.leaf = .None
+    for i in 0..node.children.len() {
+        if node.children[i].key == key { return i }
+    }
+    node.children.push(Branch { key: key.clone() })
+    node.children.len() - 1
+}
+
+priv fn overlay(mut node: Branch, path: [str], value: Value, source: Source) {
+    if !path.is_empty() {
+        let i = child_index(mut node, path[0])
+        overlay(mut node.children[i], path[1..], value, source)
+        return
+    }
+    if value is .Object(fields) {
+        for (key, field) in fields {
+            if field is .Null { continue }
+            let i = child_index(mut node, key)
+            overlay(mut node.children[i], [], field, source)
+        }
+    } else {
+        node.children = []
+        node.leaf = .Some(Setting { value: value.clone(), source: source.clone() })
+    }
+}
+
+priv fn toml_value(input: toml.Value) -> Value {
+    match input {
+        .Str { v } => .Text(v.clone()),
+        .Int { v } => .Integer(v),
+        .Bool { v } => .Boolean(v),
+        .Float { v } => .Float(v),
+        .DateTime { raw, .. } => .DateTime(raw.clone()),
+        .Array { items } => {
+            let values: Vec<Value> = []
+            for item in items { values.push(toml_value(item)) }
+            .Array(values)
+        },
+        .Table { entries } => {
+            let fields: Vec<(str, Value)> = []
+            for entry in entries { fields.push((entry.key.clone(), toml_value(entry.value))) }
+            .Object(fields)
+        },
+    }
+}
+
+priv fn apply_toml(mut root: Branch, input: str, source: Source) fails { Error } {
+    let document = toml.parse(input) catch {
+        toml.Error { line, col, .. } => fail .InvalidToml { source: source.clone(), line, column: col },
+    }
+    overlay(mut root, [], toml_value(document), source)
+}
+
+priv fn primary_path(options: Options) -> str fails { Error } {
+    if options.app.is_empty() { fail .InvalidApp }
+    for i in 0..options.app.len() {
+        let ch = options.app.byte(i)
+        if !std.text.is_ascii_alnum(ch) && ch != '-' && ch != '_' { fail .InvalidApp }
+    }
+    if options.file is .Some(path) {
+        if !path.ends_with(".toml") { fail .UnsupportedFile(path.clone()) }
+        return path.clone()
+    }
+    "${options.app}.toml"
+}
+
+/// Resolve already captured inputs. None means the selected file was absent.
+pub fn resolve(options: Options, primary: Option<str>, env: [(str, str)]) -> Snapshot fails { Error } {
+    let path = primary_path(options)?
+    let root = Branch { key: "" }
+    apply_toml(mut root, options.defaults, .Defaults)?
+    if primary is .Some(input) {
+        apply_toml(mut root, input, .File(path))?
+    } else if options.file is .Some {
+        fail .MissingFile(path)
+    }
+    apply_environment(mut root, options.app, env)?
+    Snapshot { root }
+}
+
+/// Capture only the selected file and the caller's environment.
+pub fn load(options: Options) -> Snapshot needs { std.sys.Fs, std.sys.Env } fails { Error } {
+    let path = primary_path(options)?
+    let primary: Option<str> = try { .Some(std.sys.Fs.read_text(path)?) } catch {
+        std.sys.IoError { kind: .NotFound, .. } => .None,
+        _ => fail .UnreadableFile(path),
+    }
+    resolve(options, primary, std.sys.Env.vars())?
+}

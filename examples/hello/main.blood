@@ -1,0 +1,56 @@
+namespace hello
+
+priv struct Greeting { priv name: str, priv source: str }
+
+priv fn prepare(file: Option<str>) -> Result<Greeting, moon_lander.hosting.HostError> needs { std.sys.Fs, std.sys.Env } {
+    let settings = moon_lander.configuration.load(.{
+        app: "hello"
+        defaults: "greeting.name='world'"
+        file: file.clone()
+    }) catch {
+        error => return .Err(.Configuration("$error")),
+    }
+    let .Some(entry) = settings.lookup("greeting.name") else {
+        return .Err(.Configuration("Missing greeting.name"))
+    }
+    let source = match entry.source {
+        .Defaults => "defaults",
+        .File(path) => path.clone(),
+        .Environment(key) => key.clone(),
+    }
+    let .Text(name) = entry.value else {
+        return .Err(.Configuration("Expected text at greeting.name from $source"))
+    }
+    .Ok(Greeting { name: name.clone(), source })
+}
+
+priv fn cli() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() > 1 {
+        std.sys.Stdio.eprintln("Usage: hello [FILE.toml]")
+        return 2
+    }
+    let file: Option<str> = if args.is_empty() { .None } else { .Some(args[0].clone()) }
+    let host = moon_lander.hosting.Host.new<()>()
+    let outcome = host.run<(), Greeting>(
+        { => prepare(file) },
+        { _, _ => () },
+        { _, _, _ => .Ok(()) },
+        { run =>
+            std.sys.Stdio.write_out("Hello, ${run.services.name}! (from ${run.services.source})\n") catch {
+                _ => return .Err(.Application("Cannot write greeting")),
+            }
+            .Ok(())
+        },
+    )
+    for failure in outcome.failures {
+        match failure.error {
+            .Configuration(message) | .Usage(message) | .Application(message) => std.sys.Stdio.eprintln(message),
+        }
+    }
+    outcome.code
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    cli()
+}

@@ -8,6 +8,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 MESSAGING = {"@case.j2.reply", "@case.j2.reject", "@case.j2.nested"}
+COMPLETE = {"@case.host.": "hosting", "@case.config.": "configuration"}
 
 
 def blood_tool():
@@ -26,7 +27,12 @@ def expected_tests(suite):
         sys.exit("Suite revision or kit content differs from conformance/suite.lock")
     kit = suite / "conformance/kit"
     required = set((kit / "required.txt").read_text().splitlines())
-    supported = MESSAGING | {tag for tag in required if tag.startswith("@case.host.")}
+    supported = dict.fromkeys(MESSAGING, "mediator")
+    for prefix, capability in COMPLETE.items():
+        tags = {tag for tag in required if tag.startswith(prefix)}
+        if not tags:
+            sys.exit(f"Missing {prefix} scenarios in the suite kit")
+        supported.update(dict.fromkeys(tags, capability))
     tests = set()
     for feature in kit.glob("*.feature"):
         tag = None
@@ -38,10 +44,10 @@ def expected_tests(suite):
                         tag = word
             elif line.startswith("Scenario:"):
                 if tag in supported:
-                    capability = "mediator" if tag in MESSAGING else "hosting"
+                    capability = supported[tag]
                     tests.add(f"moon_lander.{capability}.{tag} {line.removeprefix('Scenario:').strip()}")
                 tag = None
-    if len(tests) != len(supported) or supported == MESSAGING:
+    if len(tests) != len(supported):
         sys.exit("Missing supported scenarios in the suite kit")
     return tests, len(required)
 

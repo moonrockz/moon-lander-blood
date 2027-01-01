@@ -60,8 +60,10 @@ jobs:
       - name: Check and lint
         run: |
           blood --version
-          blood check
-          blood lint
+          blood pkg fetch
+          git diff --exit-code HEAD -- package.lock
+          blood --frozen check
+          blood --frozen lint
 
       - name: Run native tests
         run: blood test --engine native
@@ -72,12 +74,15 @@ jobs:
       - name: Check shared cases
         run: python3 conformance/check.py .suite
 
-      - name: Build and run the release CLI
+      - name: Build and run the release examples
         run: |
           blood build impact.main --release -o "$RUNNER_TEMP/impact"
           "$RUNNER_TEMP/impact" compare examples/impact/harbor Bot 'Human agent' --json |
             jq -e '.left.label == "Bot" and .right.label == "Human agent" and
                    .right.dependents == ["First reply time", "First human reply time"]'
+          blood --frozen build hello.main --release -o "$RUNNER_TEMP/hello"
+          HELLO_GREETING__NAME=Ada "$RUNNER_TEMP/hello" examples/hello/hello.toml |
+            grep -Fx 'Hello, Ada! (from HELLO_GREETING__NAME)'
         shell: bash
 
       - name: Verify the Blood Web documentation
