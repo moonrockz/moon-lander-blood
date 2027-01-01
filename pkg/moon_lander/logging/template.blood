@@ -1,0 +1,47 @@
+namespace moon_lander.logging
+
+priv fn render(value: std.json.Value) -> str {
+    if value is .Str { value: text } { return text.clone() }
+    value.encode()
+}
+
+// Only slice at ASCII braces. Non-ASCII literal text passes through intact.
+priv fn bind(mut event: Event, text: str, values: [std.json.Value]) {
+    let first = Map.new<str, u64>()
+    let start = 0u64
+    let i = 0u64
+    while i < text.len() {
+        let b = text.byte(i)
+        if (b == '{' || b == '}') && i + 1 < text.len() && text.byte(i + 1) == b {
+            event.message.push(text[start..i + 1].clone())
+            i = i + 2
+            start = i
+            continue
+        }
+        if b == '{' {
+            let end = i + 1
+            while end < text.len() {
+                let c = text.byte(end)
+                if c != '_' && !std.text.is_ascii_digit(c) && !std.text.is_ascii_alpha(c) { break }
+                end = end + 1
+            }
+            if end > i + 1 && end < text.len() && text.byte(end) == '}' {
+                let name = text[i + 1..end].clone()
+                let index = event.properties.len()
+                if index < values.len() {
+                    if !first.contains(name) { first.insert(name.clone(), index) }
+                    event.properties.push(.{ name: name.clone(), value: values[index].clone() })
+                }
+                if first.lookup(name) is .Some(position) {
+                    event.message.push(text[start..i].clone())
+                    event.message.push(render(values[position]))
+                    start = end + 1
+                }
+                i = end + 1
+                continue
+            }
+        }
+        i = i + 1
+    }
+    event.message.push(text[start..].clone())
+}

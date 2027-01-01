@@ -14,6 +14,8 @@ COMPLETE = {
     "@case.binding.": "configuration",
     "@case.time-limits.": "configuration",
     "@case.profiles.": "configuration",
+    "@case.diagnostics.": "diagnostics",
+    "@case.logging.": "logging",
 }
 
 

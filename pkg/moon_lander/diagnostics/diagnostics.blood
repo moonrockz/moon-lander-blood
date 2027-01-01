@@ -1,0 +1,47 @@
+namespace moon_lander.diagnostics
+
+/// A checked, case-sensitive identifier. Dots and hyphens separate segments.
+@derive(Eq, Show)
+pub struct Code { priv raw: str }
+
+@derive(Copy, Eq, Show)
+pub enum InvalidCode { Empty, EmptySegment, InvalidCharacter }
+
+pub fn Code.parse(text: str) -> Code fails { InvalidCode } {
+    if text.is_empty() { fail .Empty }
+    let start = true
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b == '.' || b == '-' {
+            if start { fail .EmptySegment }
+            start = true
+        } else {
+            if !std.text.is_ascii_alpha(b) && !std.text.is_ascii_digit(b) && b != '_' {
+                fail .InvalidCharacter
+            }
+            start = false
+        }
+    }
+    if start { fail .EmptySegment }
+    Code { raw: text.clone() }
+}
+
+pub fn Code.text(code: Code) -> str { code.raw.clone() }
+
+pub fn Code.matches(code: Code, prefix: Code) -> bool {
+    if !code.raw.starts_with(prefix.raw) { return false }
+    if code == prefix { return true }
+    let next = code.raw.byte(prefix.raw.len())
+    next == '.' || next == '-'
+}
+
+/// A logical field and the label of its winning source.
+@derive(Eq, Show)
+pub struct Location { pub path: str, pub source: str }
+
+@derive(Eq, Show)
+pub struct Diagnostic {
+    pub code: Code
+    pub message: str
+    pub locations: Vec<Location> = []
+}

@@ -1,0 +1,38 @@
+namespace moon_lander.diagnostics
+
+test "@case.diagnostics.namespace Match a diagnostic namespace at a separator" {
+    let code = Code.parse("server.bind-port")?
+    assert code.matches(Code.parse("server.bind")?)
+    assert !code.matches(Code.parse("server.bin")?)
+}
+
+test "@case.diagnostics.invalid Reject consecutive code separators" {
+    assert (try Code.parse("server..port")) is .Err(.EmptySegment)
+}
+
+test "codes preserve spelling and match complete segments" {
+    let code = Code.parse("HTTP_2.bind-port")?
+    assert code.text() == "HTTP_2.bind-port"
+    assert code.matches(code)
+    assert code.matches(Code.parse("HTTP_2")?)
+    assert !code.matches(Code.parse("http_2")?)
+    assert !code.matches(Code.parse("HTTP_2.bind-port.failed")?)
+    assert (try Code.parse("")) is .Err(.Empty)
+    for input in ["a.-b", "a--b", ".a", "b-", "a b", "a/b", "é"] {
+        assert (try Code.parse(input)) is .Err
+    }
+}
+
+test "binding diagnostics keep each rule and its related sources" {
+    let errors = from_binding(.Validation([
+        .{ message: "Out of order", locations: [
+            .{ path: "pool.min", source: .File("app.toml") },
+            .{ path: "pool.max", source: .Environment("APP_POOL__MAX") },
+        ] },
+        .{ message: "Empty", locations: [] },
+    ]))
+    assert errors.len() == 2
+    assert errors[0].code == Code.parse("config.binding.validation")?
+    assert errors[0].locations == [Location { path: "pool.min", source: "app.toml" }, Location { path: "pool.max", source: "APP_POOL__MAX" }]
+    assert errors[1].message == "Empty"
+}
