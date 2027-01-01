@@ -1,0 +1,42 @@
+namespace moon_lander.configuration
+
+test "@case.time-limits.compound Preserve fractional seconds in canonical text" {
+    let value = TimeLimit.parse("1m 30.5s")?
+    assert value.milliseconds() == 90500
+    assert value.canonical() == "1m30s500ms"
+}
+
+priv fn invalid_limit(input: str, rule: TimeLimitRule) needs { std.r#test.Asserts } {
+    assert (try TimeLimit.parse(input)) == .Err(TimeLimitError { input: input.clone(), rule: rule.clone() })
+}
+
+test "@case.time-limits.order Reject a larger unit after a smaller unit" {
+    invalid_limit("30s 1m", .UnitsOutOfOrder)
+}
+
+test "@case.time-limits.seconds Accept the full lowercase unit" {
+    assert TimeLimit.parse("10 seconds")?.milliseconds() == 10000
+}
+
+test "@case.time-limits.abbreviation Reject an unofficial abbreviation" {
+    invalid_limit("10 secs", .UnknownUnit("secs"))
+}
+
+test "@case.time-limits.case Preserve the case of an unknown unit" {
+    invalid_limit("10 Seconds", .UnknownUnit("Seconds"))
+}
+
+test "limits reject overflow, imprecision, empty parts and repeated units" {
+    invalid_limit("596h31m23s648ms", .AboveLargest)
+    invalid_limit("9999999999999999999999999h", .AboveLargest)
+    invalid_limit("1.0001s", .NotWholeMilliseconds)
+    invalid_limit("0s", .NotPositive)
+    invalid_limit("10", .MissingUnit)
+    invalid_limit("", .Empty)
+    invalid_limit("1s  2ms", .UnexpectedSpace)
+    invalid_limit("1.s", .NotANumber)
+    invalid_limit("10s1 second", .RepeatedUnit)
+    assert TimeLimit.parse("2147483647ms")?.canonical() == "596h31m23s647ms"
+    assert TimeLimit.parse("0.0000025 hours")?.milliseconds() == 9
+    assert TimeLimit.parse("0.0010000000000000000000000s")?.milliseconds() == 1
+}

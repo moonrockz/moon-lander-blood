@@ -1,0 +1,101 @@
+namespace moon_lander.configuration
+
+/// A positive duration in whole milliseconds, up to 2147483647.
+@derive(Copy, Eq, Show)
+pub struct TimeLimit { priv millis: u64 }
+
+pub fn TimeLimit.milliseconds(limit: TimeLimit) -> u64 { limit.millis }
+
+@derive(Eq, Show)
+pub enum TimeLimitRule {
+    Empty, UnexpectedSpace, NotANumber, MissingUnit, UnknownUnit(str),
+    UnitsOutOfOrder, RepeatedUnit, NotWholeMilliseconds, NotPositive, AboveLargest,
+}
+
+@derive(Eq, Show)
+pub struct TimeLimitError { pub input: str, pub rule: TimeLimitRule }
+
+priv fn scale(unit: str) -> u64 from {} fails { TimeLimitRule } {
+    match unit {
+        "h" | "hour" | "hours" => 3600000,
+        "m" | "minute" | "minutes" => 60000,
+        "s" | "second" | "seconds" => 1000,
+        "ms" | "millisecond" | "milliseconds" => 1,
+        "" => fail .MissingUnit,
+        _ => fail .UnknownUnit(unit.clone()),
+    }
+}
+
+priv fn digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn space(text: str, at: u64) -> u64 fails { TimeLimitRule } {
+    if at == text.len() || text.byte(at) != ' ' { return at }
+    if at + 1 == text.len() || text.byte(at + 1) == ' ' { fail .UnexpectedSpace }
+    at + 1
+}
+
+priv fn parse_millis(text: str) -> u64 fails { TimeLimitRule } {
+    if text.is_empty() { fail .Empty }
+    let i = 0u64
+    let total = 0u64
+    let previous = 3600001u64
+    while i < text.len() {
+        if text.byte(i) == ' ' { fail .UnexpectedSpace }
+        if !digit(text.byte(i)) { fail .NotANumber }
+        let whole = 0u64
+        while i < text.len() && digit(text.byte(i)) {
+            whole = whole * 10 + (text.byte(i) - '0').to_u64()
+            if whole > 2147483647 { fail .AboveLargest }
+            i = i + 1
+        }
+        let start = i
+        if i < text.len() && text.byte(i) == '.' {
+            i = i + 1
+            start = i
+            while i < text.len() && digit(text.byte(i)) { i = i + 1 }
+            if i == start { fail .NotANumber }
+        }
+        let end = i
+        i = space(text, i)?
+        let unit = i
+        while i < text.len() && !digit(text.byte(i)) && text.byte(i) != ' ' && text.byte(i) != '.' {
+            i = i + 1
+        }
+        let factor = scale(text[unit..i].clone())?
+        if factor == previous { fail .RepeatedUnit }
+        if factor > previous { fail .UnitsOutOfOrder }
+        previous = factor
+
+        // Scale from the right so no precision or unbounded power of ten is needed.
+        let fraction = 0u64
+        while end > start {
+            end = end - 1
+            let scaled = (text.byte(end) - '0').to_u64() * factor + fraction
+            if scaled % 10 != 0 { fail .NotWholeMilliseconds }
+            fraction = scaled / 10
+        }
+        total = total + whole * factor + fraction
+        if total > 2147483647 { fail .AboveLargest }
+        i = space(text, i)?
+    }
+    if total == 0 { fail .NotPositive }
+    total
+}
+
+pub fn TimeLimit.parse(input: str) -> TimeLimit fails { TimeLimitError } {
+    let millis = parse_millis(input) catch {
+        rule => fail TimeLimitError { input: input.clone(), rule },
+    }
+    TimeLimit { millis }
+}
+
+pub fn TimeLimit.canonical(limit: TimeLimit) -> str {
+    let remaining = limit.millis
+    let result = ""
+    for (unit, suffix) in [(3600000u64, "h"), (60000u64, "m"), (1000u64, "s"), (1u64, "ms")] {
+        let count = remaining / unit
+        if count > 0 { result.push("$count$suffix") }
+        remaining = remaining % unit
+    }
+    result
+}
