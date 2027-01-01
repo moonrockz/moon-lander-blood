@@ -1,4 +1,4 @@
-# Moon-Lander 0.6.0 coverage on Blood 0.0.30
+# Moon-Lander 0.7.0 coverage on Blood 0.0.30
 
 ## Verify the binding
 
@@ -30,6 +30,8 @@ Gherkin steps or establish parity with another language.
 | [Time limits](../pkg/moon_lander/configuration/time_limit_tests.blood) | All five `@case.time-limits.*` examples in `time_limits.feature` |
 | [Profiles](../pkg/moon_lander/configuration/profiles_tests.blood) | All six `@case.profiles.*` examples in `profiles.feature` |
 | [Mediator](../pkg/moon_lander/mediator/mediator_tests.blood) | `@case.j2.reply`, `@case.j2.reject` and `@case.j2.nested` in `messaging.feature` |
+| [Ordered publication](../pkg/moon_lander/mediator/publication_tests.blood) | `@case.j2.publish` and `@case.j2.immediate` in `messaging.feature` |
+| [Concurrent publication](../pkg/moon_lander.tasks/publication_tests.blood) | `@case.j2.concurrent` in `messaging.feature` |
 | [Diagnostics](../pkg/moon_lander/diagnostics/diagnostics_tests.blood) | `@case.diagnostics.namespace` and `@case.diagnostics.invalid` in `observability.feature` |
 | [Logging](../pkg/moon_lander/logging/logging_tests.blood) | `@case.logging.context` and `@case.logging.template` in `observability.feature` |
 
@@ -43,9 +45,15 @@ filesystem and captured streams to exercise the hosted CLI, including help,
 bad arguments, missing or malformed data, ambiguous or unknown labels and
 both report formats.
 
+The [builds tests](../examples/builds/main_tests.blood) inject a failing
+audit service and verify that the other two subscribers still complete.
+The concurrent suite test uses two latches to require overlap between the
+first and third subscribers. A timeout guards against a stalled test.
+The assertions compare delivery and error positions independently of timing.
+
 ## Gaps
 
-The binding covers 44 of 58 shared cases. The synchronous host accepts
+The binding covers 47 of 58 shared cases. The synchronous host accepts
 ASCII service identifiers, using a letter first and letters, digits,
 underscores, hyphens and dots thereafter. It rejects trailing dots, reserved
 device names and names over 128 bytes. Unicode service names, process
@@ -68,7 +76,10 @@ rules and bounded collections remain open. Loggers filter by minimum level
 and call synchronous application sinks. Category override rules, asynchronous
 delivery and file rotation remain outside this version.
 
-The other 14 cases cover publication, cancellation, actors and eventing.
+Concurrent publication uses one scoped task per subscriber with the native
+Blood pool. The application supplies the scheduler. WebAssembly execution,
+bounded fan-out and interruption of blocked subscribers remain unverified.
+The other 11 cases cover deadlines, cancellation, actors and eventing.
 The impact fixture covers direct dependency labels
 only. RDF and graph traversal belong to the consuming product.
 
@@ -76,4 +87,5 @@ only. RDF and graph traversal belong to the consuming product.
 
 1. Exercise a real Mission Control adapter in its own repository.
 2. Qualify runtime-specific hosting capabilities against further suite examples.
-3. Extend the mediator to ordered and concurrent publication under ML-2b.
+3. Cover subscriber and call deadlines, caller cancellation and cleanup
+   with the remaining mediator exit scenarios.
