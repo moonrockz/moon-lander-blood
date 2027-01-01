@@ -83,7 +83,23 @@ jobs:
           blood --frozen build hello.main --release -o "$RUNNER_TEMP/hello"
           HELLO_GREETING__NAME=Ada "$RUNNER_TEMP/hello" examples/hello/hello.toml |
             grep -Fx 'Hello, Ada! (from HELLO_GREETING__NAME)'
+          HELLO_ENVIRONMENT=Production HELLO_PROFILES=mission "$RUNNER_TEMP/hello" examples/hello/hello.toml |
+            grep -Fx 'Hello, Margaret! (from examples/hello/hello.profile.launch.toml)'
         shell: bash
+
+      - name: Check a standalone consumer without host grants
+        shell: bash
+        run: |
+          repo="$(git rev-parse --show-toplevel)"
+          rev="$(git rev-parse HEAD)"
+          consumer="$(mktemp -d)"
+          cp examples/quickstart/{hosting,configuration,mediator}.blood "$consumer/"
+          cd "$consumer"
+          printf '%s\n' 'Package { name: "quickstart", caps: [] }' > package.blood
+          blood pkg add "file://$repo" --rev "$rev" --path pkg/moon_lander
+          blood --frozen check
+          blood --frozen lint --dead
+          blood --frozen test --engine native
 
       - name: Verify the Blood Web documentation
         working-directory: site

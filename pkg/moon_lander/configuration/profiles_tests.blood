@@ -1,0 +1,240 @@
+namespace moon_lander.configuration
+
+priv fn project(selection: Selection = .Automatic) -> Options {
+    Options {
+        app: "check"
+        deployment: .Some(Deployment {})
+        profiles: .Some(Profiles { selection: selection.clone() })
+    }
+}
+
+priv fn production(selection: Selection, raw: str) -> Snapshot fails { Error } {
+    resolve(
+        project(selection),
+        .Some("mode='base'\nprofiles.include=['common']\nprofiles.groups.production=['common','metrics']"),
+        [("CHECK_ENVIRONMENT", "Production"), ("CHECK_PROFILES", raw.clone())],
+        [
+            ("check.Production.toml", "mode='Production'\nserver.port=8081"),
+            ("check.profile.metrics.toml", "mode='metrics'"),
+            ("check.profile.development.toml", "invalid"),
+        ],
+    )?
+}
+
+priv fn expect_project(snapshot: Snapshot, active: Vec<str>, winner: str) needs { std.r#test.Asserts } fails { BindingError } {
+    let .Some(profiles) = snapshot.profiles else { assert false; return }
+    assert profiles.active == active
+    assert snapshot.deployment == .Some("Production")
+    for name in active { assert profiles.reason(name) is .Some }
+    let file = if winner == "metrics" { "check.profile.metrics.toml" } else { "check.Production.toml" }
+    check_text(snapshot, "mode", winner, .File(file))
+    assert snapshot.bind<Port>("server")?.port == 8081
+    assert snapshot.lookup("server.port") is .Some(Setting { source: .File("check.Production.toml"), .. })
+    assert snapshot.lookup("profiles.include") is .None
+    assert snapshot.lookup("profiles") is .None
+}
+
+test "@case.profiles.group Included names keep their last position and a missing group file stays active" {
+    let snapshot = production(.Selected(["production", "common"]), "development")?
+    expect_project(snapshot, ["production", "metrics", "common"], "metrics")?
+    let .Some(profiles) = snapshot.profiles else { assert false; return }
+    assert profiles.selector == .Explicit
+    assert profiles.reason("metrics") == .Some(.Member { group: "production", source: "check.toml" })
+    assert profiles.reason("common") == .Some(.Root)
+    assert snapshot.candidates[2] == Candidate { path: "check.profile.production.toml", loaded: false }
+}
+
+test "@case.profiles.trim The winning variable is trimmed" {
+    let snapshot = production(.Automatic, " common , metrics ")?
+    expect_project(snapshot, ["common", "metrics"], "metrics")?
+    let .Some(profiles) = snapshot.profiles else { assert false; return }
+    assert profiles.selector == .Variable("CHECK_PROFILES")
+    assert profiles.roots == ["common", "metrics"]
+}
+
+test "@case.profiles.mask Explicit roots mask a malformed variable" {
+    let snapshot = production(.Selected(["marker"]), "common,,metrics")?
+    expect_project(snapshot, ["common", "marker"], "Production")?
+}
+
+test "@case.profiles.disable Disabling profiles preserves the deployment environment" {
+    let snapshot = production(.Disabled, "metrics")?
+    expect_project(snapshot, [], "Production")?
+    assert snapshot.candidates.len() == 2
+}
+
+test "@case.profiles.malformed A winning malformed variable fails" {
+    let .Err(error) = try production(.Automatic, "common,,metrics") else { assert false; return }
+    assert error == .Control { source: "CHECK_PROFILES", path: "profiles", rule: "empty element" }
+}
+
+test "@case.profiles.invalid An explicit selector cannot mask an invalid base control" {
+    let result = try resolve(project(.Selected(["metrics"])), .Some("profiles.active=42"), [
+        ("CHECK_ENVIRONMENT", "Production"), ("CHECK_PROFILES", "development"),
+    ])
+    let .Err(error) = result else { assert false; return }
+    assert error == .Control { source: "check.toml", path: "profiles.active", rule: "expected array of names" }
+}
+
+test "discovery is opt-in and preserves ordinary keys" {
+    let snapshot = resolve(.{ app: "check" }, .Some("profiles.active=42"), [
+        ("CHECK_ENVIRONMENT", "local"), ("CHECK_PROFILES__FLAG", "on"),
+    ], [("check.local.toml", "invalid")])?
+    assert snapshot.profiles is .None
+    assert snapshot.deployment is .None
+    assert snapshot.lookup("profiles.active") is .Some(Setting { value: .Integer(42), .. })
+    check_text(snapshot, "profiles.flag", "on", .Environment("CHECK_PROFILES__FLAG"))
+    check_text(snapshot, "environment", "local", .Environment("CHECK_ENVIRONMENT"))
+}
+
+test "an empty root list keeps includes while a blank variable disables controls" {
+    let base = "profiles.include=['common']\nprofiles.active=[]\nprofiles.default=['unused']"
+    let snapshot = resolve(project(), .Some(base), [])?
+    let .Some(profiles) = snapshot.profiles else { assert false; return }
+    assert profiles.selector == .Active("check.toml")
+    assert profiles.roots.is_empty()
+    assert profiles.active == ["common"]
+    assert profiles.reason("common") == .Some(.Include("check.toml"))
+    let off = resolve(project(), .Some("profiles.active=42"), [("CHECK_PROFILES", " \t ")])?
+    let .Some(disabled) = off.profiles else { assert false; return }
+    assert disabled.selector == .Disabled("CHECK_PROFILES")
+    assert disabled.active.is_empty()
+    assert off.lookup("profiles.active") is .None
+}
+
+test "base defaults override policy fallback and replace whole policy groups" {
+    let options = project()
+    options.profiles = .Some(Profiles {
+        include: ["always"]
+        fallback: ["dev"]
+        groups: [("live", ["unused"])]
+    })
+    let fallback = resolve(options, .None, [])?
+    let .Some(first) = fallback.profiles else { assert false; return }
+    assert first.active == ["always", "dev"]
+    assert first.selector == .Fallback
+    assert fallback.candidates.len() == 1
+    let snapshot = resolve(options, .Some("profiles.default=['live']\nprofiles.groups.live=['one','two']\nprofiles.groups.one=['two','three']"), [])?
+    let .Some(profiles) = snapshot.profiles else { assert false; return }
+    assert profiles.active == ["always", "live", "one", "three", "two"]
+    assert profiles.selector == .Default("check.toml")
+    assert profiles.reason("two") == .Some(.Member { group: "live", source: "check.toml" })
+    assert profiles.reason("unused") is .None
+}
+
+test "reject cycles even outside the selected graph" {
+    let cycle = "profiles.groups.a=['b']\nprofiles.groups.b=['a']"
+    let .Err(error) = try resolve(project(.Selected(["marker"])), .Some(cycle), []) else { assert false; return }
+    assert error == .Control { source: "check.toml", path: "profiles.groups", rule: "cycle a -> b -> a" }
+}
+
+test "reject unsafe names and malformed selectors" {
+    for name in ["../x", "UPPER", "a.b", "0", " name", "a/b", "a,b", ""] {
+        assert (try resolve(project(.Selected([name.clone()])), .Some(""), [])) is .Err(.Control { .. })
+    }
+    for raw in ["bad,", ",bad", "a, ,b", "wrong!", "a b", "x,,y"] {
+        assert (try resolve(project(), .Some(""), [("CHECK_PROFILES", raw.clone())])) is .Err(.Control { .. })
+    }
+    for raw in ["../x", "bad/path", "x\\y", "x.y", "loCAL", "User", "bad\nname"] {
+        let result = try resolve(project(), .Some("invalid"), [("CHECK_ENVIRONMENT", raw.clone())])
+        assert result is .Err(.Control { path: "environment", .. })
+    }
+}
+
+test "only the standard primary can supply controls" {
+    let control_text = "profiles.include=['injected']"
+    let options = project(.Selected(["a"]))
+    let result = try resolve(options, .Some(""), [], [("check.profile.a.toml", control_text.clone())])
+    assert result is .Err(.Control { source: "check.profile.a.toml", .. })
+    assert (try resolve(options, .Some(""), [("CHECK_PROFILES__ACTIVE", "injected")])) is .Err(.Control { .. })
+    options.file = .Some("elsewhere.toml")
+    assert (try resolve(options, .Some(control_text.clone()), [])) is .Err(.Control { source: "elsewhere.toml", .. })
+    options.defaults = control_text
+    assert (try resolve(options, .Some(""), [])) is .Err(.Control { source: "defaults", .. })
+}
+
+test "deployment supports explicit override, empty variable fallback and no primary" {
+    let options = project()
+    options.deployment = .Some(Deployment { fallback: .Some("Development") })
+    let snapshot = resolve(options, .Some(""), [("CHECK_ENVIRONMENT", "")], [
+        ("check.Development.toml", "mode='dev'"),
+    ])?
+    check_text(snapshot, "mode", "dev", .File("check.Development.toml"))
+    options.deployment = .Some(Deployment { name: .Some("Staging") })
+    let env: Vec<(str, str)> = [("CHECK_ENVIRONMENT", "local")]
+    let files: Vec<(str, str)> = [("check.Staging.toml", "mode='staging'")]
+    let missing = resolve(options, .None, env, files)?
+    assert missing.lookup("mode") is .None
+    assert missing.candidates.len() == 1
+    let selected = resolve(options, .Some(""), env, files)?
+    check_text(selected, "mode", "staging", .File("check.Staging.toml"))
+    options.file = .Some("other.toml")
+    assert resolve(options, .Some(""), env, files)?.candidates.len() == 1
+}
+
+test "adjacent files load beside the primary and retain provenance through binding" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Fs.make_dir_all("conf")?
+        std.sys.write_text("conf/check.toml", "server.port.base=1\nprofiles.active=['audit','fast']")?
+        std.sys.write_text("conf/check.Production.toml", "server.port.env=2")?
+        std.sys.write_text("conf/check.profile.audit.toml", "server.port.audit=3\nmode='audit'")?
+        std.sys.write_text("conf/check.profile.fast.toml", "server.port.fast=4\nmode='fast'")?
+        std.sys.write_text("conf/check.profile.unused.toml", "invalid")?
+        std.sys.Env.Test.set("CHECK_ENVIRONMENT", "Production")
+        std.sys.Env.Test.set("CHECK_SERVER__PORT__VALUE", "5")
+        let options = project()
+        options.file = .Some("conf/check.toml")
+        let snapshot = load_test_files(options)?
+        check_text(snapshot, "mode", "fast", .File("conf/check.profile.fast.toml"))
+        port_error(snapshot, [
+            .File("conf/check.toml"), .File("conf/check.Production.toml"),
+            .File("conf/check.profile.audit.toml"), .File("conf/check.profile.fast.toml"),
+            .Environment("CHECK_SERVER__PORT__VALUE"),
+        ])
+        std.sys.Env.Test.set("CHECK_MODE", "override")
+        let changed = load_test_files(options)?
+        check_text(changed, "mode", "override", .Environment("CHECK_MODE"))
+        check_text(snapshot, "mode", "fast", .File("conf/check.profile.fast.toml"))
+    }
+}
+
+test "group depth, size and distinct active limits are enforced" {
+    let options = project()
+    let groups: Vec<(str, Vec<str>)> = []
+    for i in 0..33 {
+        let next = i + 1
+        groups.push(("g$i", ["g$next"]))
+    }
+    options.profiles = .Some(Profiles { groups })
+    assert (try resolve(options, .None, [])) is .Err(.Control { rule: "more than 32 group levels", .. })
+    let names: Vec<str> = []
+    for i in 0..128 { names.push("p$i") }
+    options.profiles = .Some(Profiles { groups: [("all", names.clone())] })
+    assert (try resolve(options, .None, [])) is .Err(.Control { rule: "more than 64 members", .. })
+    options.profiles = .Some(Profiles { include: names.clone(), fallback: names.clone() })
+    let snapshot = resolve(options, .None, [])?
+    let .Some(profiles) = snapshot.profiles else { assert false; return }
+    assert profiles.active.len() == 128
+    names.push("overflow")
+    options.profiles = .Some(Profiles { include: names })
+    assert (try resolve(options, .None, [])) is .Err(.Control { rule: "more than 128 active profiles", .. })
+}
+
+test "selected malformed profiles fail and inactive candidates stay unread" {
+    let files: Vec<(str, str)> = [("check.profile.bad.toml", "invalid")]
+    let snapshot = resolve(project(), .Some(""), [], files)?
+    assert snapshot.candidates.len() == 1
+    let result = try resolve(project(.Selected(["bad"])), .Some(""), [], files)
+    assert result is .Err(.InvalidToml { source: .File("check.profile.bad.toml"), .. })
+}
+
+test "the caller supplies file reads and malformed UTF-8 fails at the selected path" {
+    let paths: Vec<str> = []
+    let result = try load(project(.Selected(["private"])), []) { path =>
+        paths.push(path.clone())
+        if path == "check.toml" { return .Ok([]) }
+        .Ok([255u8])
+    }
+    assert paths == ["check.toml", "check.profile.private.toml"]
+    assert result is .Err(.UnreadableFile("check.profile.private.toml"))
+}

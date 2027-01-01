@@ -1,4 +1,4 @@
-# Moon-Lander 0.4.0 coverage on Blood 0.0.30
+# Moon-Lander 0.5.0 coverage on Blood 0.0.30
 
 ## Verify the binding
 
@@ -28,6 +28,7 @@ Gherkin steps or establish parity with another language.
 | [Configuration](../pkg/moon_lander/configuration/configuration_tests.blood) | All nine `@case.config.*` examples in `configuration.feature` |
 | [Typed binding](../pkg/moon_lander/configuration/binding_tests.blood) | All nine `@case.binding.*` examples in `binding.feature` |
 | [Time limits](../pkg/moon_lander/configuration/time_limit_tests.blood) | All five `@case.time-limits.*` examples in `time_limits.feature` |
+| [Profiles](../pkg/moon_lander/configuration/profiles_tests.blood) | All six `@case.profiles.*` examples in `profiles.feature` |
 | [Mediator](../pkg/moon_lander/mediator/mediator_tests.blood) | `@case.j2.reply`, `@case.j2.reject` and `@case.j2.nested` in `messaging.feature` |
 
 The [hello tests](../examples/hello/main_tests.blood) cover successful
@@ -41,28 +42,30 @@ both report formats.
 
 ## Gaps
 
-The binding covers 34 of 58 shared cases. The synchronous host accepts
+The binding covers 40 of 58 shared cases. The synchronous host accepts
 ASCII service identifiers, using a letter first and letters, digits,
 underscores, hyphens and dots thereafter. It rejects trailing dots, reserved
 device names and names over 128 bytes. Unicode service names, process
 signals, task supervision and shutdown deadlines remain outside this driver.
 The application supplies argument parsing and preparation.
 
-Configuration currently supports inline TOML defaults, one TOML file and
-prefixed environment variables. App names use ASCII letters, digits,
-underscores and hyphens. Environment paths accept up to 128 segments.
+Configuration supports inline defaults, a primary TOML file, adjacent
+deployment and profile TOML files and prefixed environment variables.
+Discovery is opt-in and confined to the primary directory. Workspace
+search and other file formats remain outside this binding. App names use
+ASCII letters, digits, underscores and hyphens. Environment paths accept
+up to 128 segments.
 Derived binding supports non-generic records with named scalar fields.
 Applications supply validation rules and decoders for additional types.
 Decoding reports the first invalid field. Validation collects all failed rules.
 Time limits parse to whole milliseconds. The host does not enforce them.
 
-The other 24 cases cover profiles, diagnostics,
-logging, publication, cancellation, actors and eventing. The impact fixture
-covers direct dependency labels only. RDF and graph traversal belong to
-the consuming product.
+The other 18 cases cover diagnostics, logging, publication, cancellation,
+actors and eventing. The impact fixture covers direct dependency labels
+only. RDF and graph traversal belong to the consuming product.
 
 ## Follow-up work
 
 1. Exercise a real Mission Control adapter in its own repository.
 2. Qualify runtime-specific hosting capabilities against further suite examples.
-3. Complete ML-1b with profile selection and masking.
+3. Cover ML-1c diagnostics and structured logging.

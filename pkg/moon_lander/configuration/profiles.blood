@@ -1,0 +1,270 @@
+namespace moon_lander.configuration
+
+/// Enable adjacent deployment files. An explicit name wins over the variable.
+pub struct Deployment {
+    pub name: Option<str> = .None
+    pub fallback: Option<str> = .None
+}
+
+/// An empty selection keeps includes. Disabled suppresses them too.
+pub enum Selection { Automatic, Selected(Vec<str>), Disabled }
+
+/// Enable profile controls in the standard primary and set application policy.
+pub struct Profiles {
+    pub selection: Selection = .Automatic
+    pub include: Vec<str> = []
+    pub fallback: Vec<str> = []
+    pub groups: Vec<(str, Vec<str>)> = []
+}
+
+@derive(Eq, Show)
+pub enum Selector {
+    Explicit, Variable(str), Active(str), Default(str), Fallback, Disabled(str),
+}
+
+@derive(Eq, Show)
+pub enum ProfileReason {
+    Root, Include(str), Member { group: str, source: str },
+}
+
+/// Names are ordered from lowest to highest precedence, including missing files.
+pub struct ProfileResolution {
+    pub selector: Selector
+    pub roots: Vec<str> = []
+    pub active: Vec<str> = []
+    priv reasons: Vec<(str, ProfileReason)> = []
+}
+
+pub fn ProfileResolution.reason(profiles: ProfileResolution, name: str) -> Option<ProfileReason> {
+    for (key, reason) in profiles.reasons {
+        if key == name { return .Some(reason.clone()) }
+    }
+    .None
+}
+
+priv fn control(source: str, path: str, rule: str) -> Error {
+    .Control { source: source.clone(), path: path.clone(), rule: rule.clone() }
+}
+
+priv fn variable(app: str, suffix: str, env: [(str, str)]) -> Option<(str, str)> {
+    let key = std.text.ascii_lower_str(app).replace("-", "_")
+    key.push(suffix)
+    let winner: Option<(str, str)> = .None
+    for (name, value) in env {
+        if !std.text.eq_ignore_ascii_case(name, key) { continue }
+        if winner is .Some(previous) && std.text.cmp(previous.0, name) is .Greater { continue }
+        winner = .Some((name.clone(), value.clone()))
+    }
+    winner
+}
+
+priv fn deployment_name(name: str, source: str) -> Option<str> fails { Error } {
+    if name.is_empty() { fail control(source, "environment", "empty name") }
+    if std.text.eq_ignore_ascii_case(name, "user") || std.text.eq_ignore_ascii_case(name, "local") {
+        fail control(source, "environment", "reserved name")
+    }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        // C1 controls U+0080 through U+009F occupy two UTF-8 bytes.
+        let c1 = c == 0xc2 && i + 1 < name.len() && name.byte(i + 1) <= 0x9f
+        if c < 32 || c == 127 || c1 || c == '.' || c == '/' || c == '\\' || c == ':' {
+            fail control(source, "environment", "invalid filename character")
+        }
+    }
+    .Some(name.clone())
+}
+
+priv fn deployment_for(options: Options, env: [(str, str)]) -> Option<str> fails { Error } {
+    let .Some(policy) = options.deployment else { return .None }
+    if policy.name is .Some(name) { return deployment_name(name, "deployment.name")? }
+    if variable(options.app, "_environment", env) is .Some((key, value)) && !value.is_empty() {
+        return deployment_name(value, key)?
+    }
+    if policy.fallback is .Some(name) { return deployment_name(name, "deployment.fallback")? }
+    .None
+}
+
+priv fn check_name(name: str, source: str, path: str) fails { Error } {
+    let valid = !name.is_empty() && name.len() <= 64
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c >= 'a' && c <= 'z' { continue }
+        if i > 0 && (std.text.is_ascii_digit(c) || c == '-' || c == '_') { continue }
+        valid = false
+        break
+    }
+    if !valid { fail control(source, path, "expected [a-z][a-z0-9_-]{0,63}") }
+}
+
+priv fn selector_space(c: u8) -> bool { c == ' ' || (c >= 9 && c <= 13) }
+
+priv fn trim_selector(text: str) -> str {
+    let start = 0u64
+    let end = text.len()
+    while start < end && selector_space(text.byte(start)) { start = start + 1 }
+    while end > start && selector_space(text.byte(end - 1)) { end = end - 1 }
+    text[start..end].clone()
+}
+
+priv fn selector_for(options: Options, env: [(str, str)]) -> Option<ProfileResolution> fails { Error } {
+    let .Some(policy) = options.profiles else { return .None }
+    match policy.selection {
+        .Disabled => .Some(.{ selector: .Disabled("selection") }),
+        .Selected(names) => {
+            for name in names { check_name(name, "selection", "profiles")? }
+            .Some(.{ selector: .Explicit, roots: names.clone() })
+        },
+        .Automatic => {
+            let .Some((key, raw)) = variable(options.app, "_profiles", env) else {
+                return .Some(.{ selector: .Fallback })
+            }
+            if trim_selector(raw).is_empty() { return .Some(.{ selector: .Disabled(key) }) }
+            let roots: Vec<str> = []
+            for part in raw.split(",") {
+                let name = trim_selector(part)
+                if name.is_empty() { fail control(key, "profiles", "empty element") }
+                check_name(name, key, "profiles")?
+                roots.push(name)
+            }
+            .Some(.{ selector: .Variable(key), roots })
+        },
+    }
+}
+
+priv struct Group { priv name: str, priv members: Vec<str>, priv source: str }
+
+priv struct Controls {
+    priv active: Option<Vec<str>> = .None
+    priv fallback: Option<Vec<str>> = .None
+    priv include: Vec<str> = []
+    priv groups: Vec<Group> = []
+}
+
+priv fn name_list(value: Value, file: str, path: str) -> Vec<str> fails { Error } {
+    let .Array(items) = value else { fail control(file, path, "expected array of names") }
+    let names: Vec<str> = []
+    for item in items {
+        let .Text(name) = item else { fail control(file, path, "expected literal profile names") }
+        check_name(name, file, path)?
+        names.push(name.clone())
+    }
+    names
+}
+
+priv fn add_group(mut groups: Vec<Group>, name: str, members: [str], source: str) fails { Error } {
+    check_name(name, source, "profiles.groups")?
+    let path = "profiles.groups.$name"
+    if members.len() > 64 { fail control(source, path, "more than 64 members") }
+    for member in members { check_name(member, source, path)? }
+    let group = Group { name: name.clone(), members: members.to_vec(), source: source.clone() }
+    for i in 0..groups.len() {
+        if groups[i].name == name {
+            groups[i] = group
+            return
+        }
+    }
+    if groups.len() == 64 { fail control(source, "profiles.groups", "more than 64 groups") }
+    groups.push(group)
+}
+
+priv fn controls_for(policy: Profiles, table: Option<Value>, file: str) -> Controls fails { Error } {
+    let controls = Controls {}
+    for (name, members) in policy.groups { add_group(mut controls.groups, name, members, "policy")? }
+    let .Some(value) = table else { return controls }
+    let .Object(fields) = value else { fail control(file, "profiles", "expected table") }
+    for (key, field) in fields {
+        let path = "profiles.$key"
+        match key {
+            "active" => { controls.active = .Some(name_list(field, file, path)?) },
+            "default" => { controls.fallback = .Some(name_list(field, file, path)?) },
+            "include" => { controls.include = name_list(field, file, path)? },
+            "groups" => {
+                let .Object(groups) = field else { fail control(file, path, "expected table") }
+                for (name, list) in groups {
+                    let members = name_list(list, file, "profiles.groups.$name")?
+                    add_group(mut controls.groups, name, members, file)?
+                }
+            },
+            _ => fail control(file, path, "unknown control"),
+        }
+    }
+    controls
+}
+
+// Validate the entire registry, including groups that are not selected.
+// Memoize depths to keep shared subgroups from multiplying the work.
+priv fn group_depth(groups: [Group], index: u64, mut depths: Vec<u64>, mut stack: Vec<str>) -> u64 fails { Error } {
+    let group = groups[index]
+    if depths[index] != 0 { return depths[index] }
+    let depth = 1u64
+    stack.push(group.name.clone())
+    for member in group.members {
+        for i in 0..groups.len() {
+            if groups[i].name != member { continue }
+            if stack.contains(member) {
+                let start = 0u64
+                while stack[start] != member { start = start + 1 }
+                stack.push(member.clone())
+                let cycle = std.text.join(stack[start..].to_vec(), " -> ")
+                fail control(group.source, "profiles.groups", "cycle $cycle")
+            }
+            let child = group_depth(groups, i, mut depths, mut stack)?
+            if child >= 32 { fail control(group.source, "profiles.groups.${group.name}", "more than 32 group levels") }
+            if child >= depth { depth = child + 1 }
+            break
+        }
+    }
+    let _ = stack.try_pop()
+    depths[index] = depth
+    depth
+}
+
+// Reverse preorder visits the last occurrence first. A repeated group
+// cannot supply any new winners after its entire subtree has been visited.
+priv fn expand(mut result: ProfileResolution, groups: [Group], names: [str], reason: ProfileReason, source: str) fails { Error } {
+    let i = names.len()
+    while i > 0 {
+        i = i - 1
+        let name = names[i]
+        if result.active.contains(name) { continue }
+        for group in groups {
+            if group.name != name { continue }
+            let edge = ProfileReason.Member { group: name.clone(), source: group.source.clone() }
+            expand(mut result, groups, group.members, edge, group.source)?
+            break
+        }
+        if result.active.len() == 128 { fail control(source, "profiles.active", "more than 128 active profiles") }
+        result.active.push(name.clone())
+        result.reasons.push((name.clone(), reason.clone()))
+    }
+}
+
+priv fn activate(mut result: ProfileResolution, policy: Profiles, table: Option<Value>, file: str) fails { Error } {
+    if result.selector is .Disabled { return }
+    let base = controls_for(policy, table, file)?
+    if result.selector is .Fallback {
+        if base.active is .Some(names) {
+            result.selector = .Active(file.clone())
+            result.roots = names.clone()
+        } else if base.fallback is .Some(names) {
+            result.selector = .Default(file.clone())
+            result.roots = names.clone()
+        } else {
+            for name in policy.fallback { check_name(name, "policy", "profiles.fallback")? }
+            result.roots = policy.fallback.clone()
+        }
+    }
+    for name in policy.include { check_name(name, "policy", "profiles.include")? }
+    let depths: Vec<u64> = []
+    let stack: Vec<str> = []
+    for _ in base.groups { depths.push(0) }
+    for i in 0..base.groups.len() { let _ = group_depth(base.groups, i, mut depths, mut stack)? }
+    let roots = result.roots.clone()
+    let origin = match result.selector {
+        .Explicit => "selection", .Variable(key) => key.clone(), .Fallback => "policy", _ => file.clone(),
+    }
+    expand(mut result, base.groups, roots, .Root, origin)?
+    expand(mut result, base.groups, base.include, .Include(file.clone()), file)?
+    expand(mut result, base.groups, policy.include, .Include("policy"), "policy")?
+    result.active.reverse()
+}

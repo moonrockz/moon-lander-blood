@@ -13,6 +13,7 @@ COMPLETE = {
     "@case.config.": "configuration",
     "@case.binding.": "configuration",
     "@case.time-limits.": "configuration",
+    "@case.profiles.": "configuration",
 }
 
 

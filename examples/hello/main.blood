@@ -15,8 +15,10 @@ priv struct Greeting { priv name: str, priv source: str }
 priv fn prepare(file: Option<str>) -> Result<Greeting, moon_lander.hosting.HostError> needs { std.sys.Fs, std.sys.Env } {
     let settings = moon_lander.configuration.load(.{
         app: "hello"
+        deployment: .Some(.{})
+        profiles: .Some(.{})
         file: file.clone()
-    }) catch {
+    }, std.sys.Env.vars()) { path => try std.sys.Fs.read(path) } catch {
         error => return .Err(.Configuration(error.message())),
     }
     let greeting = settings.bind<Settings>("greeting", .Some(validate)) catch {

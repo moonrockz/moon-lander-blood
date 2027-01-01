@@ -34,6 +34,9 @@ priv fn quickstart(mut v: web.View<()>) {
     for page in capabilities() {
         v.p { v => v.link(guide_url(page)) { v => v.text("${page_name(page)} example →") } }
     }
+    v.h2 { v => v.text("Upgrade from 0.4.0") }
+    v.p { v => v.text("Pass the environment and file reader to configuration.load. This keeps filesystem and environment access in your application. The library requires no host grants.") }
+    snippet(mut v, "Blood", "let settings = moon_lander.configuration.load(options, std.sys.Env.vars()) { path =>\n    try std.sys.Fs.read(path)\n}?")
     v.h2 { v => v.text("Upgrade from 0.1.0") }
     v.p { v => v.text("Version 0.2.0 moves the public names into two namespaces. Keep the same package path and update the dependency pin and call sites together.") }
     entry(mut v, "moon_lander.hosting", "Move all host types here, including Host, Run, Outcome, Phase and HostError. Calls on an existing host stay the same.")
@@ -48,7 +51,7 @@ priv fn hosting(mut v: web.View<()>, source: str) {
 
 priv fn configuration(mut v: web.View<()>, source: str) {
     v.h2 { v => v.text("Bind a server record") }
-    v.p { v => v.text("The API server starts with a default port of 80. The file sets the port to 8080 and enables TLS. An environment variable changes only the port to 8443. The file also sets a 90-second shutdown timeout. Each setting retains its own source.") }
+    v.p { v => v.text("The API server starts with a default port of 80. The primary sets port 8080 and selects batch. The Production file enables TLS. The batch profile sets a 90-second shutdown timeout. An environment variable overrides the port with 8443. Each setting retains its own source.") }
     snippet(mut v, "configuration.blood", source)
     v.p { v => v.text("Bind reads the fields you declare and ignores extra keys. If tls is absent, the record keeps its false default. A quoted TOML port fails decoding even when it contains only digits.") }
     v.h2 { v => v.text("Report every failed rule") }
@@ -58,6 +61,12 @@ priv fn configuration(mut v: web.View<()>, source: str) {
     snippet(mut v, "Shell", "blood run hello.main\nblood run hello.main -- examples/hello/hello.toml\nHELLO_GREETING__NAME=Ada blood run hello.main -- examples/hello/hello.toml")
     v.p { v => v.text("With no project file or existing overrides, the three runs print world, Grace and Ada. Each greeting names the source that supplied it.") }
     v.link("${repo()}/blob/main/examples/hello/main.blood") { v => v.text("Read the hosted greeting example") }
+    v.h2 { v => v.text("Select deployment and profile files") }
+    v.p { v => v.text("The greeting enables both options. An existing hello.toml allows adjacent files in the same directory. Production loads first. The mission group then activates launch. A final environment override wins over both.") }
+    snippet(mut v, "Shell", "HELLO_ENVIRONMENT=Production blood run hello.main -- examples/hello/hello.toml\nHELLO_ENVIRONMENT=Production HELLO_PROFILES=mission blood run hello.main -- examples/hello/hello.toml\nHELLO_ENVIRONMENT=Production HELLO_PROFILES=mission HELLO_GREETING__NAME=Ada blood run hello.main -- examples/hello/hello.toml")
+    v.p { v => v.text("Expect Katherine from hello.Production.toml, Margaret from hello.profile.launch.toml and Ada from HELLO_GREETING__NAME. Inspect snapshot.candidates to see which files loaded. The mission group stays active even without a file.") }
+    v.p { v => v.text("Explicit roots win over the comma-separated variable, then profiles.active, profiles.default and the application fallback. Includes come first. Groups expand before their members. Repeated names keep their last position.") }
+    v.p { v => v.text("Use Disabled to suppress profile reads while keeping the deployment. An empty list keeps includes. Only the standard primary can supply profile controls.") }
     v.h2 { v => v.text("Environment overrides") }
     v.p { v => v.text("For my-tool, MY_TOOL_SERVER__PORT targets server.port. Matching ignores ASCII case. Double underscores separate up to 128 segments. A single underscore inside a segment stays in the key.") }
     v.p { v => v.text("Deeper paths apply first. A parent JSON object merges its fields and preserves untouched siblings. A scalar or array replaces the subtree. Null object members supply no override.") }
@@ -71,13 +80,13 @@ priv fn mediator(mut v: web.View<()>, source: str) {
 }
 
 priv fn coverage(mut v: web.View<()>) {
-    v.h2 { v => v.text("34 of 58 suite cases") }
+    v.h2 { v => v.text("40 of 58 suite cases") }
     v.p { v => v.text("The suite defines the portable contracts. The Blood check matches each supported case ID and scenario name to a passing native test at the locked suite revision.") }
     entry(mut v, "moon_lander.hosting", "All eight @case.host.* scenarios cover registration, lifecycle order, preparation, reuse, late listeners, stop requests, partial startup and failures.")
-    entry(mut v, "moon_lander.configuration", "Nine @case.config.* cases cover resolution, nine @case.binding.* cases cover typed decoding and validation, and five @case.time-limits.* cases cover durations.")
+    entry(mut v, "moon_lander.configuration", "Nine @case.config.* cases cover resolution, nine @case.binding.* cases cover typed decoding and validation, five @case.time-limits.* cases cover durations and six @case.profiles.* cases cover profile selection.")
     entry(mut v, "moon_lander.mediator", "Three messaging scenarios pass — @case.j2.reply, @case.j2.reject and @case.j2.nested.")
     v.h2 { v => v.text("Remaining work") }
-    v.p { v => v.text("The 24 remaining scenarios cover profiles, diagnostics, logging, cancellation, publication, actors and eventing. The current host is synchronous and uses ASCII service identifiers.") }
+    v.p { v => v.text("The 18 remaining scenarios cover diagnostics, logging, cancellation, publication, actors and eventing. The current host is synchronous and uses ASCII service identifiers.") }
     v.link("${repo()}/blob/main/docs/coverage.md") { v => v.text("Reproduce the coverage check") }
     v.h2 { v => v.text("Shared requirements") }
     v.p { v => v.text("Use the Moon-Lander Suite for the hosting model, capability contracts and scenarios across language bindings.") }

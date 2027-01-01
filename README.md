@@ -1,7 +1,8 @@
 # Moon-Lander for Blood
 
-`moon_lander` 0.4.0 provides an application host, typed configuration with
-source-aware validation, time limits and request dispatch.
+`moon_lander` 0.5.0 provides an application host, typed configuration with
+deployment environments, profiles, source-aware validation, time limits
+and request dispatch.
 The [Moon-Lander Suite](https://github.com/moonrockz/moon-lander-suite)
 owns the hosting model in `kb/hosting.md`, the portable requirements in
 `kb/contracts.md` and the scenarios in `conformance/kit/`.
@@ -25,7 +26,7 @@ namespace, a matching source directory and tests alongside its implementation.
 | Namespace | Start here | Example |
 | --- | --- | --- |
 | [`moon_lander.hosting`](pkg/moon_lander/hosting) | `Host.new`, `Host.add`, `Host.run` | [Prepare and share state](examples/quickstart/hosting.blood) |
-| [`moon_lander.configuration`](pkg/moon_lander/configuration) | `load`, `resolve`, `Snapshot.bind`, `TimeLimit.parse` | [Bind server settings](examples/quickstart/configuration.blood) |
+| [`moon_lander.configuration`](pkg/moon_lander/configuration) | `load`, `resolve`, `Profiles`, `Snapshot.bind`, `TimeLimit.parse` | [Bind server settings](examples/quickstart/configuration.blood) |
 | [`moon_lander.mediator`](pkg/moon_lander/mediator) | `send`, `Middleware`, `Rejected` | [Reject before dispatch](examples/quickstart/mediator.blood) |
 
 Use `blood map 'moon_lander.*' --sig` from the workspace to browse the API.
@@ -92,9 +93,20 @@ Hello, Grace! (from examples/hello/hello.toml)
 Hello, Ada! (from HELLO_GREETING__NAME)
 ```
 
-Call `moon_lander.configuration.load(options)` with `std.sys.Fs` and
-`std.sys.Env` to capture the selected file and environment. Supply inline
-TOML in `options.defaults`. By default, `<app>.toml` is optional. Setting
+**Upgrading from 0.4.0.** Replace `configuration.load(options)` with a
+call that passes the captured environment and a file reader. This keeps
+host capabilities in your application. A package that only uses the
+mediator or in-memory settings can check the entire dependency with
+`caps: []`.
+
+```blood
+let settings = moon_lander.configuration.load(options, std.sys.Env.vars()) { path =>
+    try std.sys.Fs.read(path)
+}?
+```
+
+The caller needs `std.sys.Fs` and `std.sys.Env` for this example.
+Supply inline TOML in `options.defaults`. By default, `<app>.toml` is optional. Setting
 `options.file` selects a single required TOML file instead. Try
 `blood_local run hello.main -- missing.toml` to see the host exit with
 code 2 before the command runs.
@@ -105,6 +117,67 @@ name/value pairs. Both APIs return a snapshot. Use `lookup("server.port")`
 for a dotted path or `at(["server", "port"])` for literal segments.
 Each leaf has a `value` and a `source` of `Defaults`, `File(path)` or
 `Environment(name)`. Missing leaves return `None`.
+
+### Select a deployment and profiles
+
+The [hello app](examples/hello/main.blood) opts into adjacent files with
+`deployment: .Some(.{})` and `profiles: .Some(.{})` on its configuration
+options. Each option is independent and defaults to `.None`. Existing
+applications keep their ordinary settings keys until they opt in.
+
+```sh
+HELLO_ENVIRONMENT=Production blood_local run hello.main -- examples/hello/hello.toml
+HELLO_ENVIRONMENT=Production HELLO_PROFILES=mission blood_local run hello.main -- examples/hello/hello.toml
+HELLO_ENVIRONMENT=Production HELLO_PROFILES=mission HELLO_GREETING__NAME=Ada blood_local run hello.main -- examples/hello/hello.toml
+```
+
+| Winning layer | Greeting | Source |
+| --- | --- | --- |
+| Deployment | Katherine | [hello.Production.toml](examples/hello/hello.Production.toml) |
+| Profile | Margaret | [hello.profile.launch.toml](examples/hello/hello.profile.launch.toml) |
+| Environment override | Ada | `HELLO_GREETING__NAME` |
+
+The [primary file](examples/hello/hello.toml) defines the group
+`mission = ["launch"]` under `[profiles.groups]`. The active names are
+`mission` and `launch`. The missing mission file leaves the group active.
+Inspect `snapshot.profiles` for the selector, roots and active names,
+`profiles.reason(name)` for membership and `snapshot.candidates` for
+the paths requested and which ones loaded.
+
+**File order.** Inline defaults load first, followed by the primary TOML
+file. Only an existing `<app>.toml` enables adjacent files, including
+when selected explicitly in another directory. Deployment loads before
+profiles. Ordinary environment overrides apply last. Use the optional
+fourth argument of `resolve` to supply adjacent path and TOML pairs
+without filesystem access.
+
+**Deployment.** An explicit `Deployment.name` wins over a nonempty
+`<APP>_ENVIRONMENT` variable, then `Deployment.fallback`. Names preserve
+case. Empty names, path separators, dots, colons, control characters,
+`user` and `local` are rejected.
+
+**Profiles.** Set `Profiles.selection` to `.Selected(["batch"])` for
+explicit roots or leave it at `.Automatic`. Automatic selection uses
+the first specified source in this order.
+
+1. Comma-separated `<APP>_PROFILES`, with whitespace trimmed around names
+2. `profiles.active` in the primary
+3. `profiles.default` in the primary
+4. `Profiles.fallback` in application code
+
+The loader applies policy includes, then primary includes, then roots.
+It expands each group before its members and keeps the last occurrence
+of each name. Primary definitions replace matching policy groups. Names
+match `[a-z][a-z0-9_-]{0,63}`. All groups must be acyclic, including
+inactive ones. Limits are 64 groups, 64 members per group, 32 levels
+and 128 distinct active names.
+
+An explicit empty list keeps includes. A winning blank variable or
+`.Disabled` suppresses includes and profile files while preserving the
+deployment. Explicit roots mask malformed selector variables. Active
+processing still validates every base control. Only the standard primary
+may declare the reserved `profiles` table. Failures identify the source,
+path and rule through `Error.Control`.
 
 ### Bind and validate settings
 
@@ -208,7 +281,7 @@ cd "$consumer"
 cat > package.blood <<'BLOOD'
 Package {
     name: "shipping"
-    version: "0.4.0"
+    version: "0.5.0"
     toolchain: "0.0.30"
     caps: []
 }
@@ -242,7 +315,7 @@ test "three items plus shipping" {
 }
 ```
 
-Run `blood_local --frozen test` there, then `cd "$repo"` to return.
+Run `blood_local --frozen check` and `blood_local --frozen test` there, then `cd "$repo"` to return.
 
 ## Dispatch a request in Blood
 

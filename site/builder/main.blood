@@ -33,7 +33,7 @@ priv fn description(page: Page) -> str {
         .Quickstart => "Run a hosted CLI, then add Moon-Lander to your own Blood package.",
         .Reference => "Browse public types, functions and methods by namespace.",
         .Hosting => "Prepare state once per run, start services in order and shut them down in reverse.",
-        .Configuration => "Bind and validate typed settings from defaults, TOML and environment variables. Trace each value to its source.",
+        .Configuration => "Select deployment and profile files, bind typed settings and trace each value to its source.",
         .Mediator => "Check a typed request before it reaches the handler and transform the reply on success.",
         .Coverage => "See which portable Moon-Lander scenarios the Blood binding passes and which capabilities are still missing.",
     }
@@ -119,7 +119,7 @@ priv fn overview(mut v: web.View<()>) {
     v.section(class: "sky") { v =>
         v.div(class: "wrap hero") { v =>
             v.div(class: "intro") { v =>
-                v.cls_text("p", "eyebrow", "Moonrockz  /  v0.4.0")
+                v.cls_text("p", "eyebrow", "Moonrockz  /  v0.5.0")
                 v.h1 { v =>
                     v.text("Moon-Lander ")
                     v.cls_text("span", "accent", "for Blood")

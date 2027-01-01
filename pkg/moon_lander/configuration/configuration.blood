@@ -5,6 +5,8 @@ pub struct Options {
     pub app: str
     pub defaults: str = ""
     pub file: Option<str> = .None
+    pub deployment: Option<Deployment> = .None
+    pub profiles: Option<Profiles> = .None
 }
 
 @derive(Eq, Show)
@@ -23,6 +25,7 @@ pub enum Error {
     InvalidApp, UnsupportedFile(str), MissingFile(str), UnreadableFile(str),
     InvalidToml { source: Source, line: u64, column: u64 },
     InvalidVariable(str),
+    Control { source: str, path: str, rule: str },
 }
 
 /// Describe the input that failed without printing its contents.
@@ -34,6 +37,7 @@ pub fn Error.message(error: Error) -> str {
         .UnreadableFile(path) => "Cannot read configuration file $path",
         .InvalidToml { source, line, column } => "Invalid TOML in ${source.label()} at line $line, column $column",
         .InvalidVariable(name) => "Invalid configuration path in $name",
+        .Control { source, path, rule } => "Invalid $path in $source ($rule)",
     }
 }
 
@@ -54,7 +58,16 @@ priv struct Branch {
     priv children: Vec<Branch> = []
 }
 
-pub struct Snapshot { priv root: Branch }
+/// A requested file and whether it contributed a document.
+@derive(Eq, Show)
+pub struct Candidate { pub path: str, pub loaded: bool }
+
+pub struct Snapshot {
+    priv root: Branch
+    pub deployment: Option<str> = .None
+    pub profiles: Option<ProfileResolution> = .None
+    pub candidates: Vec<Candidate> = []
+}
 
 /// Look up a leaf by literal path segments, including keys that contain dots.
 pub fn Snapshot.at(snapshot: Snapshot, parts: [str]) -> Option<Setting> {
@@ -134,11 +147,29 @@ priv fn toml_value(input: toml.Value) -> Value {
     }
 }
 
-priv fn apply_toml(mut root: Branch, input: str, source: Source, rank: u64) fails { Error } {
+// Extract controls before ordinary settings merge so the reserved table
+// never appears in a binding, even when selection is explicitly disabled.
+priv fn apply_toml(
+    mut snapshot: Snapshot, input: str, source: Source, rank: u64, standard: bool,
+) -> Option<Value> fails { Error } {
     let document = toml.parse(input) catch {
         toml.Error { line, col, .. } => fail .InvalidToml { source: source.clone(), line, column: col },
     }
-    let _ = overlay(mut root, [], toml_value(document), source, rank)
+    let fields: Vec<(str, Value)> = []
+    let controls: Option<Value> = .None
+    if document is .Table { entries } {
+        for entry in entries {
+            if snapshot.profiles is .Some(resolution) && entry.key == "profiles" {
+                if resolution.selector is .Disabled { continue }
+                if !standard { fail control(source.label(), "profiles", "requires standard primary") }
+                controls = .Some(toml_value(entry.value))
+            } else {
+                fields.push((entry.key.clone(), toml_value(entry.value)))
+            }
+        }
+    }
+    let _ = overlay(mut snapshot.root, [], .Object(fields), source, rank)
+    controls
 }
 
 priv fn primary_path(options: Options) -> str fails { Error } {
@@ -154,26 +185,79 @@ priv fn primary_path(options: Options) -> str fails { Error } {
     "${options.app}.toml"
 }
 
-/// Resolve already captured inputs. None means the selected file was absent.
-pub fn resolve(options: Options, primary: Option<str>, env: [(str, str)]) -> Snapshot fails { Error } {
+priv fn discover(
+    options: Options, env: [(str, str)],
+    read: (str) -> Result<Option<str>, Error> from { read },
+) -> Snapshot fails { Error } {
     let path = primary_path(options)?
-    let root = Branch { key: "" }
-    apply_toml(mut root, options.defaults, .Defaults, 0)?
+    let snapshot = Snapshot {
+        root: Branch { key: "" }
+        deployment: deployment_for(options, env)?
+        profiles: selector_for(options, env)?
+    }
+    let _ = apply_toml(mut snapshot, options.defaults, .Defaults, 0, false)?
+    let primary = read(path)?
+    let standard = std.path.file_name_view(path) is .Some(name) && name == "${options.app}.toml"
+    let controls: Option<Value> = .None
     if primary is .Some(input) {
-        apply_toml(mut root, input, .File(path), 1)?
+        controls = apply_toml(mut snapshot, input, .File(path.clone()), 1, standard)?
     } else if options.file is .Some {
         fail .MissingFile(path)
     }
-    apply_environment(mut root, options.app, env)?
-    Snapshot { root }
+    snapshot.candidates.push(.{ path: path.clone(), loaded: primary is .Some })
+    if options.profiles is .Some(policy) && snapshot.profiles is .Some(initial) {
+        let result = initial.clone()
+        activate(mut result, policy, controls, path)?
+        snapshot.profiles = .Some(result)
+    }
+
+    if standard && primary is .Some {
+        let stem = path[..path.len() - 5].clone()
+        let adjacent: Vec<str> = []
+        if snapshot.deployment is .Some(name) { adjacent.push("${stem}.${name}.toml") }
+        if snapshot.profiles is .Some(profiles) {
+            for name in profiles.active { adjacent.push("${stem}.profile.${name}.toml") }
+        }
+        for file in adjacent {
+            let contents = read(file)?
+            snapshot.candidates.push(.{ path: file.clone(), loaded: contents is .Some })
+            if contents is .Some(text) {
+                let rank = snapshot.candidates.len()
+                let _ = apply_toml(mut snapshot, text, .File(file.clone()), rank, false)?
+            }
+        }
+    }
+    apply_environment(mut snapshot, options, env)?
+    snapshot
 }
 
-/// Capture only the selected file and the caller's environment.
-pub fn load(options: Options) -> Snapshot needs { std.sys.Fs, std.sys.Env } fails { Error } {
+/// Resolve captured inputs. Adjacent files are supplied as (path, TOML) pairs.
+pub fn resolve(
+    options: Options, primary: Option<str>, env: [(str, str)], adjacent: [(str, str)] = [],
+) -> Snapshot fails { Error } {
     let path = primary_path(options)?
-    let primary: Option<str> = try { .Some(std.sys.Fs.read_text(path)?) } catch {
-        std.sys.IoError { kind: .NotFound, .. } => .None,
-        _ => fail .UnreadableFile(path),
-    }
-    resolve(options, primary, std.sys.Env.vars())?
+    discover(options, env) { file =>
+        if file == path { return .Ok(primary.clone()) }
+        for (name, text) in adjacent {
+            if file == name { return .Ok(.Some(text.clone())) }
+        }
+        .Ok(.None)
+    }?
+}
+
+/// Read only selected paths through the caller's filesystem callback.
+pub fn load(
+    options: Options, env: [(str, str)],
+    read: (str) -> Result<Vec<u8>, std.sys.IoError> from { read },
+) -> Snapshot fails { Error } {
+    discover(options, env) { path =>
+        match read(path) {
+            .Ok(bytes) => {
+                let .Ok(text) = try std.text.from_utf8(bytes) else { return .Err(.UnreadableFile(path.clone())) }
+                .Ok(.Some(text))
+            },
+            .Err(std.sys.IoError { kind: .NotFound, .. }) => .Ok(.None),
+            .Err(_) => .Err(.UnreadableFile(path.clone())),
+        }
+    }?
 }

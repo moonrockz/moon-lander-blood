@@ -45,3 +45,24 @@ test "absent settings keep the greeting record default" {
         assert std.sys.Stdio.Capture.stdout_text()? == "Hello, world! (from defaults)\n"
     }
 }
+
+test "the greeting names the profile selected by a group" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.write_text("hello.toml", "profiles.groups.mission=['launch']")?
+        std.sys.write_text("hello.Production.toml", "greeting.name='Katherine'")?
+        std.sys.write_text("hello.profile.launch.toml", "greeting.name='Margaret'")?
+        std.sys.Env.Test.set("HELLO_ENVIRONMENT", "Production")
+        std.sys.Env.Test.set("HELLO_PROFILES", "mission")
+        assert cli() == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "Hello, Margaret! (from hello.profile.launch.toml)\n"
+    }
+}
+
+test "an invalid selector fails host preparation without command output" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.Test.set("HELLO_PROFILES", "one,,two")
+        assert cli() == 2
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert std.sys.Stdio.Capture.stderr_text()? == "Invalid profiles in HELLO_PROFILES (empty element)\n"
+    }
+}
