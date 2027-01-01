@@ -268,7 +268,7 @@ pre { padding: 22px; white-space: pre-wrap; overflow: auto; font-size: .9rem; li
 .kind { font: 500 .75rem/1.4 var(--mono); padding: 2px 7px; border-radius: 5px }
 .kind.struct { background: light-dark(#e1edff, #212f4b); color: var(--blue) }
 .kind.enum { background: light-dark(#fff0d5, #352e28); color: var(--gold) }
-.kind.method { background: light-dark(#ece6ff, #292443); color: var(--violet) }
+.kind.method, .kind.trait { background: light-dark(#ece6ff, #292443); color: var(--violet) }
 .kind.fn { background: light-dark(#d9f5ee, #143637); color: var(--teal) }
 .example-link, .breadcrumb { color: var(--pink); font-size: .95rem; font-weight: 600; width: fit-content }
 .example-link { margin-top: 20px; gap: 7px }

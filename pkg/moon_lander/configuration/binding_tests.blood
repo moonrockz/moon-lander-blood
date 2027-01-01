@@ -1,0 +1,136 @@
+namespace moon_lander.configuration
+
+@derive(moon_lander.configuration.Bind, Eq, Show)
+priv struct Ir { priv layout: str = "tree", priv strict_mode: bool = true }
+
+@derive(Copy, moon_lander.configuration.Bind)
+priv struct Port { priv port: u16 }
+
+priv fn settings(file: str, env: [(str, str)] = []) -> Snapshot fails { Error } {
+    resolve(.{ app: "check" }, .Some(file.clone()), env)?
+}
+
+test "@case.binding.record An extra key is ignored" {
+    let snapshot = settings("ir.layout='tree'\nir.strict_mode=false\nir.extra=1")?
+    assert snapshot.bind<Ir>("ir")? == Ir { layout: "tree", strict_mode: false }
+}
+
+test "@case.binding.default The missing layout keeps the typed default" {
+    let snapshot = settings("ir.strict_mode=false")?
+    assert snapshot.bind<Ir>("ir")? == Ir { layout: "tree", strict_mode: false }
+}
+
+priv fn port_error(snapshot: Snapshot, expected: Vec<Source>) needs { std.r#test.Asserts } {
+    let .Err(.Decode { path, sources, .. }) = try snapshot.bind<Port>("server") else { assert false; return }
+    assert path == "server.port"
+    assert sources == expected
+}
+
+test "@case.binding.wrong Text cannot supply a port" {
+    port_error(settings("server.port='8081'")?, [.File("check.toml")])
+}
+
+test "@case.binding.null-base A null port leaves the file values and their sources intact" {
+    let snapshot = settings("server.port=8081\nserver.min_workers=2", [("CHECK_SERVER", r#"{"port":null}"#)])?
+    assert snapshot.bind<Port>("server")?.port == 8081
+    assert snapshot.lookup("server.port") is .Some(Setting { value: .Integer(8081), source: .File("check.toml") })
+    assert snapshot.lookup("server.min_workers") is .Some(Setting { value: .Integer(2), source: .File("check.toml") })
+}
+
+test "@case.binding.null-missing A null port adds no field" {
+    let snapshot = settings("server.min_workers=2", [("CHECK_SERVER", r#"{"port":null}"#)])?
+    assert snapshot.lookup("server.port") is .None
+    assert snapshot.lookup("server.min_workers") is .Some(Setting { value: .Integer(2), source: .File("check.toml") })
+    assert (try snapshot.bind<Port>("server")) is .Err(.Missing("server.port"))
+}
+
+test "@case.binding.table File and environment both contribute to an invalid port" {
+    let snapshot = settings("server.port.a=1", [("CHECK_SERVER__PORT__B", "2")])?
+    port_error(snapshot, [.File("check.toml"), .Environment("CHECK_SERVER__PORT__B")])
+}
+
+test "@case.binding.replaced The environment replaces the last file leaf" {
+    let snapshot = settings("server.port.a=1", [("CHECK_SERVER__PORT__B", "2"), ("CHECK_SERVER__PORT__A", "3")])?
+    port_error(snapshot, [.Environment("CHECK_SERVER__PORT__A"), .Environment("CHECK_SERVER__PORT__B")])
+}
+
+@derive(Copy, moon_lander.configuration.Bind)
+priv struct Deadline { priv shutdown_timeout: TimeLimit }
+
+test "@case.binding.timeout Decode a compound deadline" {
+    let snapshot = settings("server.shutdown_timeout='1m 30s'")?
+    assert snapshot.bind<Deadline>("server")?.shutdown_timeout.milliseconds() == 90000
+}
+
+@derive(Copy, moon_lander.configuration.Bind)
+priv struct Server { priv port: u16, priv min_workers: i64, priv max_workers: i64 = 16 }
+
+priv fn validate_server(server: Server) -> Vec<Violation> {
+    let errors: Vec<Violation> = []
+    if server.port == 0 { errors.push(.{ fields: ["port"], message: "Invalid port" }) }
+    if server.min_workers > server.max_workers {
+        errors.push(.{ fields: ["min_workers", "max_workers"], message: "Invalid worker range" })
+    }
+    errors
+}
+
+test "@case.binding.validation Report both violations and all three paths" {
+    let snapshot = settings("server.port=0\nserver.min_workers=8", [("CHECK_SERVER__MAX_WORKERS", "4")])?
+    let .Err(.Validation(issues)) = try snapshot.bind<Server>("server", .Some(validate_server)) else {
+        assert false; return
+    }
+    let expected: Vec<Issue> = [
+        .{ message: "Invalid port", locations: [.{ path: "server.port", source: .File("check.toml") }] },
+        .{ message: "Invalid worker range", locations: [
+            .{ path: "server.min_workers", source: .File("check.toml") },
+            .{ path: "server.max_workers", source: .Environment("CHECK_SERVER__MAX_WORKERS") },
+        ] },
+    ]
+    assert issues == expected
+}
+
+test "defaults never hide malformed fields or a scalar parent" {
+    let snapshot = settings("ir.layout='grid'")?
+    assert snapshot.bind<Ir>("ir")? == Ir { layout: "grid", strict_mode: true }
+    let wrong = settings("ir.strict_mode='false'")?
+    assert (try wrong.bind<Ir>("ir")) is .Err(.Decode { path: "ir.strict_mode", .. })
+    let scalar = settings("ir=true")?
+    assert (try scalar.bind<Ir>("ir")) is .Err(.Decode { .. })
+}
+
+test "binding errors redact invalid text and reject out of range ports" {
+    let snapshot = settings("server.shutdown_timeout='secret'")?
+    let .Err(error) = try snapshot.bind<Deadline>("server") else { assert false; return }
+    assert !error.message().contains("secret")
+    port_error(settings("server.port=-1")?, [.File("check.toml")])
+    port_error(settings("server.port=65536")?, [.File("check.toml")])
+    port_error(settings("server.port.a=1\nserver.port.b=2")?, [.File("check.toml")])
+}
+
+test "contributors follow merge order even when the first leaf is replaced" {
+    let snapshot = settings("server.port.a=1\nserver.port.b=2", [("CHECK_SERVER__PORT__A", "3")])?
+    port_error(snapshot, [.File("check.toml"), .Environment("CHECK_SERVER__PORT__A")])
+}
+
+test "validation distinguishes a record default from an explicit setting" {
+    let snapshot = settings("server.port=1\nserver.min_workers=17")?
+    let .Err(.Validation(issues)) = try snapshot.bind<Server>("server", .Some(validate_server)) else {
+        assert false; return
+    }
+    assert issues.len() == 1
+    assert issues[0].locations[1] == Location { path: "server.max_workers", source: .Defaults }
+}
+
+test "an empty table is not an absent scalar default" {
+    let snapshot = settings("ir.layout={}")?
+    let .Err(.Decode { path, sources, .. }) = try snapshot.bind<Ir>("ir") else { assert false; return }
+    assert path == "ir.layout"
+    assert sources == [.File("check.toml")]
+}
+
+test "a higher empty table preserves contributing leaves" {
+    let snapshot = settings("server.port.a=1", [("CHECK_SERVER__PORT", "{}")])?
+    port_error(snapshot, [.File("check.toml")])
+    let nested = settings("server.port.a={}")?
+    port_error(nested, [.File("check.toml")])
+}

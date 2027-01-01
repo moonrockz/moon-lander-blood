@@ -8,7 +8,12 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 MESSAGING = {"@case.j2.reply", "@case.j2.reject", "@case.j2.nested"}
-COMPLETE = {"@case.host.": "hosting", "@case.config.": "configuration"}
+COMPLETE = {
+    "@case.host.": "hosting",
+    "@case.config.": "configuration",
+    "@case.binding.": "configuration",
+    "@case.time-limits.": "configuration",
+}
 
 
 def blood_tool():

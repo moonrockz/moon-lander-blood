@@ -47,11 +47,14 @@ priv fn hosting(mut v: web.View<()>, source: str) {
 }
 
 priv fn configuration(mut v: web.View<()>, source: str) {
-    v.h2 { v => v.text("Find the winning value") }
-    v.p { v => v.text("The API server starts with a default port of 80. The file sets the port to 8080 and enables TLS. An environment variable changes only the port to 8443. Both settings retain their own sources.") }
+    v.h2 { v => v.text("Bind a server record") }
+    v.p { v => v.text("The API server starts with a default port of 80. The file sets the port to 8080 and enables TLS. An environment variable changes only the port to 8443. The file also sets a 90-second shutdown timeout. Each setting retains its own source.") }
     snippet(mut v, "configuration.blood", source)
+    v.p { v => v.text("Bind reads the fields you declare and ignores extra keys. If tls is absent, the record keeps its false default. A quoted TOML port fails decoding even when it contains only digits.") }
+    v.h2 { v => v.text("Report every failed rule") }
+    v.p { v => v.text("The validator runs after decoding. Return one Violation for each rule that failed. For a range check, list both min_workers and max_workers. Each resulting Issue pairs the full paths with their winning sources.") }
     v.h2 { v => v.text("Load settings during host preparation") }
-    v.p { v => v.text("From the repository root, try the greeting example with Blood 0.0.30. The host prepares the greeting once. A missing selected file or a non-text name stops the run before the command prints anything.") }
+    v.p { v => v.text("From the repository root, try the greeting example with Blood 0.0.30. The host prepares the greeting once. A missing selected file, a non-text name or a blank name stops the run before the command prints anything.") }
     snippet(mut v, "Shell", "blood run hello.main\nblood run hello.main -- examples/hello/hello.toml\nHELLO_GREETING__NAME=Ada blood run hello.main -- examples/hello/hello.toml")
     v.p { v => v.text("With no project file or existing overrides, the three runs print world, Grace and Ada. Each greeting names the source that supplied it.") }
     v.link("${repo()}/blob/main/examples/hello/main.blood") { v => v.text("Read the hosted greeting example") }
@@ -68,13 +71,13 @@ priv fn mediator(mut v: web.View<()>, source: str) {
 }
 
 priv fn coverage(mut v: web.View<()>) {
-    v.h2 { v => v.text("20 of 58 suite cases") }
+    v.h2 { v => v.text("34 of 58 suite cases") }
     v.p { v => v.text("The suite defines the portable contracts. The Blood check matches each supported case ID and scenario name to a passing native test at the locked suite revision.") }
     entry(mut v, "moon_lander.hosting", "All eight @case.host.* scenarios cover registration, lifecycle order, preparation, reuse, late listeners, stop requests, partial startup and failures.")
-    entry(mut v, "moon_lander.configuration", "All nine @case.config.* scenarios cover file selection, provenance, environment priority, overlapping paths and arrays.")
+    entry(mut v, "moon_lander.configuration", "Nine @case.config.* cases cover resolution, nine @case.binding.* cases cover typed decoding and validation, and five @case.time-limits.* cases cover durations.")
     entry(mut v, "moon_lander.mediator", "Three messaging scenarios pass — @case.j2.reply, @case.j2.reject and @case.j2.nested.")
     v.h2 { v => v.text("Remaining work") }
-    v.p { v => v.text("The 38 remaining scenarios include typed binding, profiles, diagnostics, logging, deadlines, cancellation, publication, actors and eventing. The current host is synchronous and uses ASCII service identifiers.") }
+    v.p { v => v.text("The 24 remaining scenarios cover profiles, diagnostics, logging, cancellation, publication, actors and eventing. The current host is synchronous and uses ASCII service identifiers.") }
     v.link("${repo()}/blob/main/docs/coverage.md") { v => v.text("Reproduce the coverage check") }
     v.h2 { v => v.text("Shared requirements") }
     v.p { v => v.text("Use the Moon-Lander Suite for the hosting model, capability contracts and scenarios across language bindings.") }

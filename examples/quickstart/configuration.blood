@@ -1,21 +1,28 @@
 namespace quickstart
 
-test "environment overrides one server setting" {
+@derive(Copy, moon_lander.configuration.Bind)
+priv struct Server {
+    priv port: u16
+    priv tls: bool = false
+    priv shutdown_timeout: moon_lander.configuration.TimeLimit
+}
+
+priv fn validate(server: Server) -> Vec<moon_lander.configuration.Violation> {
+    if server.port == 0 { return [.{ fields: ["port"], message: "Port must be positive" }] }
+    []
+}
+
+test "bind a server with one environment override" {
     let settings = moon_lander.configuration.resolve(
         .{ app: "api", defaults: "server.port=80" },
-        .Some("server.port=8080\nserver.tls=true"),
+        .Some("server.port=8080\nserver.tls=true\nserver.shutdown_timeout='1m 30s'"),
         [("API_SERVER__PORT", "8443")],
     )?
+    let server = settings.bind<Server>("server", .Some(validate))?
+    assert server.port == 8443
+    assert server.tls
+    assert server.shutdown_timeout.milliseconds() == 90000
     assert settings.lookup("server.port") is .Some(
-        moon_lander.configuration.Setting {
-            value: .Integer(8443),
-            source: .Environment("API_SERVER__PORT"),
-        }
-    )
-    assert settings.lookup("server.tls") is .Some(
-        moon_lander.configuration.Setting {
-            value: .Boolean(true),
-            source: .File("api.toml"),
-        }
+        moon_lander.configuration.Setting { source: .Environment("API_SERVER__PORT"), .. }
     )
 }

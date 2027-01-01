@@ -62,8 +62,9 @@ priv fn apply_environment(mut root: Branch, app: str, env: [(str, str)]) fails {
         if order is .Equal { return std.text.cmp(a.name, b.name) }
         order
     }
-    for item in vars {
+    for i in 0..vars.len() {
+        let item = vars[i]
         let (_, raw) = env[item.index]
-        let _ = overlay(mut root, item.path, decode(raw), .Environment(item.name.clone()))
+        let _ = overlay(mut root, item.path, decode(raw), .Environment(item.name.clone()), i + 2)
     }
 }

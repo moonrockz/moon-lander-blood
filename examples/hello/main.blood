@@ -1,23 +1,29 @@
 namespace hello
 
+@derive(moon_lander.configuration.Bind)
+priv struct Settings { priv name: str = "world" }
+
+priv fn validate(settings: Settings) -> Vec<moon_lander.configuration.Violation> {
+    if settings.name.trim().is_empty() {
+        return [.{ fields: ["name"], message: "Name cannot be blank" }]
+    }
+    []
+}
+
 priv struct Greeting { priv name: str, priv source: str }
 
 priv fn prepare(file: Option<str>) -> Result<Greeting, moon_lander.hosting.HostError> needs { std.sys.Fs, std.sys.Env } {
     let settings = moon_lander.configuration.load(.{
         app: "hello"
-        defaults: "greeting.name='world'"
         file: file.clone()
     }) catch {
         error => return .Err(.Configuration(error.message())),
     }
-    let .Some(entry) = settings.lookup("greeting.name") else {
-        return .Err(.Configuration("Missing greeting.name"))
+    let greeting = settings.bind<Settings>("greeting", .Some(validate)) catch {
+        error => return .Err(.Configuration(error.message())),
     }
-    let source = entry.source.label()
-    let .Text(name) = entry.value else {
-        return .Err(.Configuration("Expected text at greeting.name from $source"))
-    }
-    .Ok(Greeting { name: name.clone(), source })
+    let source = if settings.lookup("greeting.name") is .Some(entry) { entry.source.label() } else { "defaults" }
+    .Ok(Greeting { name: greeting.name, source })
 }
 
 priv fn cli() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {

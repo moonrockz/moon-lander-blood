@@ -1,7 +1,7 @@
 # Moon-Lander for Blood
 
-`moon_lander` 0.3.0 provides a typed application host, configuration
-with per-setting sources and request dispatch.
+`moon_lander` 0.4.0 provides an application host, typed configuration with
+source-aware validation, time limits and request dispatch.
 The [Moon-Lander Suite](https://github.com/moonrockz/moon-lander-suite)
 owns the hosting model in `kb/hosting.md`, the portable requirements in
 `kb/contracts.md` and the scenarios in `conformance/kit/`.
@@ -25,7 +25,7 @@ namespace, a matching source directory and tests alongside its implementation.
 | Namespace | Start here | Example |
 | --- | --- | --- |
 | [`moon_lander.hosting`](pkg/moon_lander/hosting) | `Host.new`, `Host.add`, `Host.run` | [Prepare and share state](examples/quickstart/hosting.blood) |
-| [`moon_lander.configuration`](pkg/moon_lander/configuration) | `Options`, `resolve`, `load`, `Snapshot.lookup` | [Trace a port override](examples/quickstart/configuration.blood) |
+| [`moon_lander.configuration`](pkg/moon_lander/configuration) | `load`, `resolve`, `Snapshot.bind`, `TimeLimit.parse` | [Bind server settings](examples/quickstart/configuration.blood) |
 | [`moon_lander.mediator`](pkg/moon_lander/mediator) | `send`, `Middleware`, `Rejected` | [Reject before dispatch](examples/quickstart/mediator.blood) |
 
 Use `blood map 'moon_lander.*' --sig` from the workspace to browse the API.
@@ -106,6 +106,44 @@ for a dotted path or `at(["server", "port"])` for literal segments.
 Each leaf has a `value` and a `source` of `Defaults`, `File(path)` or
 `Environment(name)`. Missing leaves return `None`.
 
+### Bind and validate settings
+
+The [server example](examples/quickstart/configuration.blood) binds a section
+by field name. The snapshot can also bind the root with an empty section path.
+
+```blood
+@derive(Copy, moon_lander.configuration.Bind)
+priv struct Server {
+    priv port: u16
+    priv tls: bool = false
+    priv shutdown_timeout: moon_lander.configuration.TimeLimit
+}
+```
+
+Call `settings.bind<Server>("server")?` after loading the snapshot. Extra keys
+are ignored. Missing fields use their declared defaults or fail with
+`BindingError.Missing`. An invalid value fails decoding even if a default
+exists. For example, a TOML port must be an integer. Built-in decoders cover
+`str`, `bool`, `i64`, `u16` and `TimeLimit`. Implement
+`moon_lander.configuration.Decode` for custom field types.
+
+Pass `.Some(validate)` as the second argument to check a decoded record.
+The validator returns a vector of `Violation` values, each with a message
+and relative field names. Name both fields when a range check fails.
+`BindingError.Validation` preserves every violation with the full paths
+and winning sources. Keep custom messages free of sensitive values.
+
+The [hosted greeting](examples/hello/main.blood) fails preparation with
+exit code 2 for a blank name. Try
+`HELLO_GREETING__NAME=' ' blood_local run hello.main`. The diagnostic
+identifies `greeting.name` and `HELLO_GREETING__NAME`.
+
+Time limits accept descending hours, minutes, seconds and milliseconds
+using short units or lowercase full names. `TimeLimit.parse("1m 30.5s")?`
+yields 90500 milliseconds and renders as `1m30s500ms` with `canonical()`.
+The valid range is 1 through 2147483647 whole milliseconds. Each part
+must be exact. Parsing a duration does not schedule or enforce a deadline.
+
 ### Compare direct dependents
 
 ```sh
@@ -170,7 +208,7 @@ cd "$consumer"
 cat > package.blood <<'BLOOD'
 Package {
     name: "shipping"
-    version: "0.3.0"
+    version: "0.4.0"
     toolchain: "0.0.30"
     caps: []
 }

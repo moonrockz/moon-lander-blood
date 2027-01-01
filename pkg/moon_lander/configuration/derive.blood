@@ -1,0 +1,54 @@
+namespace moon_lander.configuration
+
+@deriver(
+    moon_lander.configuration.derive_bind,
+    uses: [
+        moon_lander.configuration.Snapshot,
+        moon_lander.configuration.BindingError,
+        moon_lander.configuration.Decode,
+        moon_lander.configuration.required_field,
+        moon_lander.configuration.override_field,
+    ],
+)
+pub trait Bind {
+    fn from_section(snapshot: Snapshot, section: str) -> Self from {} fails { BindingError }
+}
+
+/// Generate a record constructor, then overlay only present values on native defaults.
+priv fn derive_bind(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    std.meta.check_target_non_generic(s, "moon_lander.configuration.Bind")?
+    let .Struct { linear: false, fields } = std.meta.def_info(s, s.target).shape else {
+        fail std.meta.Refused { field: "", reason: "Bind requires a record" }
+    }
+    if std.meta.is_positional(fields) {
+        fail std.meta.Refused { field: "", reason: "Bind requires named fields" }
+    }
+    let required = std.meta.declared_use(s, "moon_lander.configuration.required_field")?
+    let patch = std.meta.declared_use(s, "moon_lander.configuration.override_field")?
+    let b = std.meta.builder(s)
+    let snapshot = std.meta.param(mut b, 0u32)
+    let section = std.meta.param(mut b, 1u32)
+    let inits: Vec<std.meta.FieldInit> = []
+    let updates: Vec<std.meta.Step> = []
+    for f in fields {
+        let key = std.meta.str_lit(mut b, f.name)
+        if f.default is .Required {
+            let call: std.meta.Expr = quote { $required::<$(f.ty)>($snapshot, $section, $key) }
+            let value: std.meta.Expr = quote { $call? }
+            inits.push(std.meta.FieldInit { name: f.name.clone(), value })
+        } else {
+            let record = std.meta.local(mut b, "record")
+            let slot = std.meta.field_expr(mut b, record, f.name)
+            let call: std.meta.Expr = quote { $patch::<$(f.ty)>(mut $slot, $snapshot, $section, $key) }
+            let expr: std.meta.Expr = quote { $call? }
+            updates.push(.Do { expr })
+        }
+    }
+    let value = std.meta.quote_record(mut b, s.target, inits)
+    let ty = std.meta.push_ty(mut b, .SelfType)
+    let steps: Vec<std.meta.Step> = [.Let { name: "record", ty, value }]
+    for update in updates { steps.push(update.clone()) }
+    let record = std.meta.local(mut b, "record")
+    let body = std.meta.seq(mut b, steps, record)
+    std.meta.emit(b, [std.meta.ImplFn { name: "from_section", overflow: .Default, body }])
+}

@@ -48,7 +48,9 @@ pub struct Setting { pub value: Value, pub source: Source }
 /// Only leaves have a single winning source.
 priv struct Branch {
     priv key: str
+    priv rank: u64 = 0
     priv leaf: Option<Setting> = .None
+    priv empty_table: Option<Source> = .None
     priv children: Vec<Branch> = []
 }
 
@@ -81,23 +83,34 @@ priv fn child_index(mut node: Branch, key: str) -> u64 {
 }
 
 // Only replace an existing scalar if the new subtree supplies at least one leaf.
-priv fn overlay(mut node: Branch, path: [str], value: Value, source: Source) -> bool {
+priv fn overlay(mut node: Branch, path: [str], value: Value, source: Source, rank: u64) -> bool {
     let changed = false
     if !path.is_empty() {
         let i = child_index(mut node, path[0])
-        changed = overlay(mut node.children[i], path[1..], value, source)
+        changed = overlay(mut node.children[i], path[1..], value, source, rank)
     } else if value is .Object(fields) {
+        // Preserve an explicit empty table for binding, separately from paths
+        // created while traversing a null-only override.
+        if fields.is_empty() && node.leaf is .None {
+            node.rank = rank
+            node.empty_table = .Some(source.clone())
+        }
         for (key, field) in fields {
             if field is .Null { continue }
             let i = child_index(mut node, key)
-            if overlay(mut node.children[i], [], field, source) { changed = true }
+            if overlay(mut node.children[i], [], field, source, rank) { changed = true }
         }
     } else {
+        node.rank = rank
+        node.empty_table = .None
         node.children = []
         node.leaf = .Some(Setting { value: value.clone(), source: source.clone() })
         return true
     }
-    if changed { node.leaf = .None }
+    if changed {
+        node.leaf = .None
+        node.empty_table = .None
+    }
     changed
 }
 
@@ -121,11 +134,11 @@ priv fn toml_value(input: toml.Value) -> Value {
     }
 }
 
-priv fn apply_toml(mut root: Branch, input: str, source: Source) fails { Error } {
+priv fn apply_toml(mut root: Branch, input: str, source: Source, rank: u64) fails { Error } {
     let document = toml.parse(input) catch {
         toml.Error { line, col, .. } => fail .InvalidToml { source: source.clone(), line, column: col },
     }
-    let _ = overlay(mut root, [], toml_value(document), source)
+    let _ = overlay(mut root, [], toml_value(document), source, rank)
 }
 
 priv fn primary_path(options: Options) -> str fails { Error } {
@@ -145,9 +158,9 @@ priv fn primary_path(options: Options) -> str fails { Error } {
 pub fn resolve(options: Options, primary: Option<str>, env: [(str, str)]) -> Snapshot fails { Error } {
     let path = primary_path(options)?
     let root = Branch { key: "" }
-    apply_toml(mut root, options.defaults, .Defaults)?
+    apply_toml(mut root, options.defaults, .Defaults, 0)?
     if primary is .Some(input) {
-        apply_toml(mut root, input, .File(path))?
+        apply_toml(mut root, input, .File(path), 1)?
     } else if options.file is .Some {
         fail .MissingFile(path)
     }
