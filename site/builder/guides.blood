@@ -55,6 +55,14 @@ priv fn configuration(mut v: web.View<()>, source: str) {
     v.p { v => v.text("The API server starts with a default port of 80. The primary sets port 8080 and selects batch. The Production file enables TLS. The batch profile sets a 90-second shutdown timeout. An environment variable overrides the port with 8443. Each setting retains its own source.") }
     snippet(mut v, "configuration.blood", source)
     v.p { v => v.text("Bind reads the fields you declare and ignores extra keys. If tls is absent, the record keeps its false default. A quoted TOML port fails decoding even when it contains only digits.") }
+    v.h2 { v => v.text("Inspect an extension table") }
+    v.p { v => v.text("The second test uses merge to supply its own input order. Later layers win. The policy excludes TOOL_EXPORT while keeping TOOL_EXPORT__FORMAT. A table with only an env reference replaces the earlier credential as one setting.") }
+    v.p { v => v.text("Use keys to discover immediate children, at to trace each leaf and value_at to copy a complete subtree. Literal path segments keep file.name together. An atomic table is a leaf and retains its contents, so keep it out of logs.") }
+    v.h2 { v => v.text("Combine TOML, YAML and command-line settings") }
+    v.p { v => v.text("Run the layers example to see five winning sources. The application decodes nested YAML mappings with text values into a Parsed layer. The core package needs no YAML dependency. Explicit layers skip file discovery.") }
+    snippet(mut v, "Shell", "blood_local run layers.main")
+    v.link("${repo()}/blob/main/examples/layers/main.blood") { v => v.text("Read the layers example →") }
+    v.p { v => v.text("InvalidToml reports the source, line and column. Raw parser messages may quote values, so the diagnostic omits them.") }
     v.h2 { v => v.text("Report every failed rule") }
     v.p { v => v.text("The validator runs after decoding. Return one Violation for each rule that failed. For a range check, list both min_workers and max_workers. Each resulting Issue pairs the full paths with their winning sources.") }
     v.h2 { v => v.text("Load settings during host preparation") }
@@ -160,10 +168,10 @@ priv fn logging(mut v: web.View<()>, source: str) {
 }
 
 priv fn coverage(mut v: web.View<()>) {
-    v.h2 { v => v.text("58 of 58 suite cases") }
+    v.h2 { v => v.text("64 of 64 suite cases") }
     v.p { v => v.text("The suite defines the portable contracts. The Blood check matches each supported case ID and scenario name to a passing native test at the locked suite revision.") }
     entry(mut v, "moon_lander.hosting", "All eight @case.host.* scenarios cover registration, lifecycle order, preparation, reuse, late listeners, stop requests, partial startup and failures.")
-    entry(mut v, "moon_lander.configuration", "Nine @case.config.* cases cover resolution, nine @case.binding.* cases cover typed decoding and validation, five @case.time-limits.* cases cover durations and six @case.profiles.* cases cover profile selection.")
+    entry(mut v, "moon_lander.configuration", "Nine @case.config.* cases cover resolution, six @case.layers.* cases cover ordered inputs and table access, nine @case.binding.* cases cover typed decoding and validation, five @case.time-limits.* cases cover durations and six @case.profiles.* cases cover profile selection.")
     entry(mut v, "moon_lander.mediator", "Request dispatch covers @case.j2.reply, @case.j2.reject and @case.j2.nested. Ordered publication and recovery cover @case.j2.publish and @case.j2.immediate.")
     entry(mut v, "moon_lander.diagnostics", "@case.diagnostics.namespace and @case.diagnostics.invalid check code boundaries and rejection.")
     entry(mut v, "moon_lander.logging", "@case.logging.context and @case.logging.template check property order, types and rendering.")

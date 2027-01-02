@@ -1,4 +1,4 @@
-# Moon-Lander 0.10.0 coverage on Blood 0.0.30
+# Moon-Lander 0.11.0 coverage on Blood 0.0.30
 
 ## Verify the binding
 
@@ -25,6 +25,7 @@ Gherkin steps or establish parity with another language.
 | Test file | Suite cases |
 | --- | --- |
 | [Hosting](../pkg/moon_lander/hosting/hosting_tests.blood) | All eight `@case.host.*` examples in `hosting.feature` |
+| [Ordered layers](../pkg/moon_lander/configuration/layers_tests.blood) | All six `@case.layers.*` examples in `layers.feature` |
 | [Configuration](../pkg/moon_lander/configuration/configuration_tests.blood) | All nine `@case.config.*` examples in `configuration.feature` |
 | [Typed binding](../pkg/moon_lander/configuration/binding_tests.blood) | All nine `@case.binding.*` examples in `binding.feature` |
 | [Time limits](../pkg/moon_lander/configuration/time_limit_tests.blood) | All five `@case.time-limits.*` examples in `time_limits.feature` |
@@ -69,7 +70,7 @@ progress. The schedule case checks the exact sequence without relying on
 wall-clock timing. Separate tests cover cancellation, client failure,
 stopped mailboxes, missing replies and fresh addresses across runs.
 
-All 58 required cases in the pinned suite pass. The shipment test checks
+All 64 required cases in the pinned suite pass. The shipment test checks
 the checkpoint after the wake and again when the host reports it has stopped.
 Additional [replay tests](../pkg/moon_lander/eventing/replay_tests.blood)
 cover non-contiguous positions, restart after a failed save, malformed
@@ -88,8 +89,12 @@ The application supplies argument parsing and preparation.
 
 Configuration supports inline defaults, a primary TOML file, adjacent
 deployment and profile TOML files and prefixed environment variables.
-Discovery is opt-in and confined to the primary directory. Workspace
-search and other file formats remain outside this binding. App names use
+Discovery is opt-in and confined to the primary directory. The explicit
+layer API also accepts decoded objects, with application-defined order,
+atomic table selection and variable exclusions. The [layers app](../examples/layers)
+uses Blood’s YAML library to read a single mapping with nested maps and
+text scalars. Workspace search and general-purpose YAML decoding remain
+application concerns. App names use
 ASCII letters, digits, underscores and hyphens. Environment paths accept
 up to 128 segments.
 Derived binding supports non-generic records with named scalar fields.

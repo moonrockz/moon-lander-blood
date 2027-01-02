@@ -37,9 +37,14 @@ priv fn topics(page: Page) -> Vec<Topic> {
         ],
         .Configuration => [
             Topic { title: "Choose inputs", entries: [
-                ("Options", "Set app to a name containing ASCII letters, digits, hyphens or underscores. The defaults field takes inline TOML and defaults to empty text. Deployment and profile discovery are independent opt-ins. Both default to None."),
+                ("Options", "Set app to a name containing ASCII letters, digits, hyphens or underscores. The defaults field takes inline TOML and defaults to empty text. Deployment and profile discovery are independent opt-ins. Both default to None. Set policy to filter variables or treat selected tables as one setting."),
                 ("load", "Pass captured environment pairs and a reader returning file bytes or an I/O error. Only selected files are requested. Selecting an explicit path replaces the implicit file and makes the selected file mandatory."),
                 ("resolve", "Resolve captured TOML contents and environment pairs without I/O. Pass None for an absent primary file. Supply adjacent files as optional path and TOML pairs. Ordinary environment overrides always win."),
+            ] },
+            Topic { title: "Choose your own layer order", entries: [
+                ("merge", "Pass an application name, layers in increasing precedence and an optional merge policy. Explicit layers skip discovery and profile selection."),
+                ("Layer", "Toml takes a source and text. Parsed takes a source and a decoded Value.Object. Environment takes captured variable pairs and records the name of each winning variable."),
+                ("MergePolicy", "Use ignored_names for exact variable names and ignored_prefixes for whole families. Matching ignores ASCII case. The optional atomic predicate selects incoming tables below the root to replace as a single setting."),
             ] },
             Topic { title: "Select profiles", entries: [
                 ("Deployment", "Enable the adjacent <app>.<name>.toml file. Selection prefers an explicit name, then a nonempty <APP>_ENVIRONMENT variable, then fallback. File names preserve case."),
@@ -53,11 +58,13 @@ priv fn topics(page: Page) -> Vec<Topic> {
             ] },
             Topic { title: "Read settings", entries: [
                 ("Snapshot", "An owned result of resolution. Lookups read the captured values and never consult the environment again."),
-                ("Snapshot.lookup", "Read a leaf by dotted path, such as server.port. A missing path or a table returns None."),
+                ("Snapshot.lookup", "Read a leaf by dotted path, such as server.port. A missing path or an ordinary table returns None."),
                 ("Snapshot.at", "Pass literal path segments to address keys that contain dots. A single segment named server.port is different from two segments named server and port."),
+                ("Snapshot.keys", "List sorted literal child keys. Pass an empty path for the root. An explicit empty table returns Some([]). A leaf or missing path returns None."),
+                ("Snapshot.value_at", "Copy the full merged value at a literal path. Use at to read the source of each leaf, including an atomic table."),
                 ("Setting", "Inspect the typed value and the source that supplied it. Sibling leaves can have different sources."),
                 ("Value", "Match the value before using it. Arrays replace a subtree as a unit. JSON numbers outside the signed integer representation keep their original spelling."),
-                ("Source", "The winning layer of a leaf. File retains the selected path and Environment retains the original variable name."),
+                ("Source", "The winning layer of a leaf. File retains the selected path and Environment retains the original variable name. Named identifies application-defined inputs such as command-line flags."),
                 ("Source.label", "Get a display label for diagnostics or command output. Defaults displays as defaults."),
             ] },
             Topic { title: "Bind a record", entries: [
@@ -84,7 +91,7 @@ priv fn topics(page: Page) -> Vec<Topic> {
                 ("TimeLimitRule", "Distinguish malformed numbers and units, ordering, precision and range failures. UnknownUnit preserves the original spelling."),
             ] },
             Topic { title: "Handle errors", entries: [
-                ("Error", "Distinguish invalid inputs, missing and unreadable files, parse failures and invalid variable paths. InvalidToml carries the source, line and column. Control identifies the source, control path and broken rule."),
+                ("Error", "Distinguish invalid inputs, missing and unreadable files, parse failures and invalid variable paths. InvalidDocument identifies a decoded root that is not a table. InvalidToml carries the source, line and column and omits parser text to keep setting values private. Control identifies the source, control path and broken rule."),
                 ("Error.message", "Format a diagnostic that identifies the failing input without including the setting value."),
             ] },
         ],
