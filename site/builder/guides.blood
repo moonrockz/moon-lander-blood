@@ -10,7 +10,7 @@ priv fn snippet(mut v: web.View<()>, label: str, source: str) {
                 v.text("Copy")
             }
         }
-        code_block(mut v, source, if label == "Shell" { "shell" } else { "blood" })
+        code_block(mut v, source, if label == "Shell" { "shell" } else if label == "TOML" { "toml" } else { "blood" })
     }
 }
 
@@ -41,6 +41,8 @@ priv fn quickstart(mut v: web.View<()>) {
     v.h2 { v => v.text("Upgrade from 0.1.0") }
     v.p { v => v.text("Version 0.2.0 moves the public names into two namespaces. Keep the same package path and update the dependency pin and call sites together.") }
     entry(mut v, "moon_lander.hosting", "Move all host types here, including Host, Run, Outcome, Phase and HostError. Calls on an existing host stay the same.")
+    entry(mut v, "moon_lander.formats", "@case.formats.mixed checks file and flag precedence. Three @case.secrets.* examples cover ordinary keys, atomic replacement and invalid references.")
+    entry(mut v, "moon_lander.options", "@case.options.named checks independent sections and @case.reload.commit checks successful and failed updates.")
     entry(mut v, "moon_lander.mediator", "Move send, Middleware and Rejected here. For example, call moon_lander.mediator.send in place of moon_lander.send.")
 }
 
@@ -75,13 +77,41 @@ priv fn hosting(mut v: web.View<()>, source: str) {
     snippet(mut v, "hosting.blood", source)
 }
 
+priv fn formats(mut v: web.View<()>, source: str) {
+    v.h2 { v => v.text("Choose the input order") }
+    v.p { v => v.text("Add moon_lander.formats for extension-based parsing. Pass the path and text to document. The caller owns file access. YAML accepts one mapping with typed scalars and lists. Duplicate keys, tags and anchors fail. Core also accepts TOML and Layer.json directly.") }
+    snippet(mut v, "Shell", "blood_local pkg add ${repo()}.git --branch main --path pkg/moon_lander\nblood_local pkg add ${repo()}.git --branch main --path pkg/moon_lander.formats\nblood_local pkg add ${repo()}.git --branch main --path pkg/moon_lander.tasks --caps Scheduler")
+    v.h2 { v => v.text("Keep references unresolved") }
+    snippet(mut v, "TOML", r#"[database]
+password = { "$env" = "DATABASE_PASSWORD" }"#)
+    v.p { v => v.text(r#"Use exactly one marker per reference. $env and $file take text, $command takes an argument list and $keyring takes service and account. Ordinary keys like logging.file merge normally. Bind to SecretRef and pass a provider to resolve only at the point of use. Secret.expose returns sensitive text."#) }
+    v.h2 { v => v.text("Override one field") }
+    v.p { v => v.text("Run blood_local run settings.main. The command override wins over JSON. Both revisions retain the tags and unresolved token from YAML.") }
+    snippet(mut v, "main.blood", source)
+    v.link(guide_url(.Options)) { v => v.text("Validate and publish settings →") }
+}
+
+priv fn options_guide(mut v: web.View<()>, source: str) {
+    v.h2 { v => v.text("Check settings before startup") }
+    v.p { v => v.text("Create one Schema with a section, unknown-key policy and optional validator. Bind in host preparation and report each failure. A successful result gives you Options.get. This test from the settings example provides the prepared record through a Blood layer.") }
+    snippet(mut v, "hosting_tests.blood", source)
+    v.link(guide_url(.Formats)) { v => v.text("See the application and its schema →") }
+    v.h2 { v => v.text("Choose a named section") }
+    v.p { v => v.text("Call Schema.named to check all direct child sections together. For a databases section with primary and replica children, use get on the result with the name primary or replica. Unknown names fail with MissingName.") }
+    v.h2 { v => v.text("Reload explicitly") }
+    v.p { v => v.text("Use the optional tasks package for OptionsMonitor. Take one snapshot per operation. Rebuild the input layers and bind with the same schema. Pass the revision you read to reload. Invalid or stale updates leave the previous value intact. The callback runs after publication outside the lock. Stop users before closing the monitor. Applications decide when to reload.") }
+    v.link(api_url(.Tasks)) { v => v.text("Explore OptionsMonitor →") }
+}
+
 priv fn configuration(mut v: web.View<()>, source: str) {
     v.h2 { v => v.text("Bind a server record") }
     v.p { v => v.text("The API server starts with a default port of 80. The primary sets port 8080 and selects batch. The Production file enables TLS. The batch profile sets a 90-second shutdown timeout. An environment variable overrides the port with 8443. Each setting retains its own source.") }
     snippet(mut v, "configuration.blood", source)
     v.p { v => v.text("Bind reads the fields you declare and ignores extra keys. If tls is absent, the record keeps its false default. A quoted TOML port fails decoding even when it contains only digits.") }
+    v.p { v => v.text("Use checked with Reject to collect unknown keys alongside missing fields and decode errors. Derive Bind on each nested record and Decode on enums with payload-free variants. Option, Vec and Map with string keys accept elements that implement Decode.") }
+    v.link(guide_url(.Formats)) { v => v.text("Read marked references and mix formats →") }
     v.h2 { v => v.text("Inspect an extension table") }
-    v.p { v => v.text("The second test uses merge to supply its own input order. Later layers win. The policy excludes TOOL_EXPORT while keeping TOOL_EXPORT__FORMAT. A table with only an env reference replaces the earlier credential as one setting.") }
+    v.p { v => v.text("The second test uses merge to supply its own input order. Later layers win. The policy excludes TOOL_EXPORT while keeping TOOL_EXPORT__FORMAT. A marked environment reference replaces the earlier credential as one setting.") }
     v.p { v => v.text("Use keys to discover immediate children, at to trace each leaf and value_at to copy a complete subtree. Literal path segments keep file.name together. An atomic table is a leaf and retains its contents, so keep it out of logs.") }
     v.h2 { v => v.text("Combine TOML, YAML and command-line settings") }
     v.p { v => v.text("Run the layers example to see five winning sources. The application decodes nested YAML mappings with text values into a Parsed layer. The core package needs no YAML dependency. Explicit layers skip file discovery.") }
@@ -241,11 +271,13 @@ priv fn sinks(mut v: web.View<()>, source: str) {
 }
 
 priv fn coverage(mut v: web.View<()>) {
-    v.h2 { v => v.text("88 of 88 suite cases") }
+    v.h2 { v => v.text("96 of 96 suite cases") }
     v.p { v => v.text("The suite defines the portable contracts. The Blood check matches each supported case ID and scenario name to a passing native test at the locked suite revision.") }
     entry(mut v, "moon_lander.hosting", "All eight @case.host.* scenarios cover registration, lifecycle order, preparation, reuse, late listeners, stop requests, partial startup and failures.")
     entry(mut v, "moon_lander.services", "Four @case.services.* cases cover run and operation scopes, partial acquisition, cleanup failures and provider substitution. The tasks package exercises @case.services.workers with a shared counter.")
-    entry(mut v, "moon_lander.configuration", "Nine @case.config.* cases cover resolution, six @case.layers.* cases cover ordered inputs and table access, nine @case.binding.* cases cover typed decoding and validation, five @case.time-limits.* cases cover durations and six @case.profiles.* cases cover profile selection.")
+    entry(mut v, "moon_lander.configuration", "Nine @case.config.* cases cover resolution, six @case.layers.* cases cover ordered inputs and table access, eleven @case.binding.* cases cover typed decoding and validation, five @case.time-limits.* cases cover durations and six @case.profiles.* cases cover profile selection.")
+    entry(mut v, "moon_lander.formats", "@case.formats.mixed checks file and flag precedence. Three @case.secrets.* examples cover ordinary keys, atomic replacement and invalid references.")
+    entry(mut v, "moon_lander.options", "@case.options.named checks independent sections and @case.reload.commit checks successful and failed updates.")
     entry(mut v, "moon_lander.mediator", "Request dispatch covers @case.j2.reply, @case.j2.reject and @case.j2.nested. Ordered publication and recovery cover @case.j2.publish and @case.j2.immediate.")
     entry(mut v, "moon_lander.diagnostics", "@case.diagnostics.namespace and @case.diagnostics.invalid check code boundaries and rejection.")
     entry(mut v, "moon_lander.logging", "Four @case.logging.* examples verify category selection, templates, property order and JSON Lines.")
@@ -265,7 +297,7 @@ priv fn coverage(mut v: web.View<()>) {
 
 priv fn guide(mut v: web.View<()>, page: Page, example: str, timed: str, supervised: str) {
     let label = match page {
-        .Hosting | .Process | .Services | .Configuration | .Mediator | .Policy | .Diagnostics | .Logging | .Sinks | .Tasks | .Actors | .Eventing => module_name(page),
+        .Hosting | .Process | .Services | .Configuration | .Formats | .Options | .Mediator | .Policy | .Diagnostics | .Logging | .Sinks | .Tasks | .Actors | .Eventing => module_name(page),
         .Coverage => "Suite conformance", _ => "Getting started",
     }
     v.el("article", class: "wrap") { v =>
@@ -279,6 +311,8 @@ priv fn guide(mut v: web.View<()>, page: Page, example: str, timed: str, supervi
             .Quickstart => quickstart(mut v), .Hosting => hosting(mut v, example),
             .Process => process_guide(mut v, example),
             .Services => services(mut v, example),
+            .Formats => formats(mut v, example),
+            .Options => options_guide(mut v, example),
             .Configuration => configuration(mut v, example),
             .Diagnostics => diagnostics(mut v, example), .Logging => logging(mut v, example), .Sinks => sinks(mut v, example),
             .Eventing => eventing(mut v, example),
