@@ -106,6 +106,28 @@ priv fn topics(page: Page) -> Vec<Topic> {
                 ("finish_publication", "For delivery adapters, pass one result per subscriber in registration order. Aggregation calls the failure middleware once when any delivery fails."),
             ] },
         ],
+        .Eventing => [
+            Topic { title: "Follow an event", entries: [
+                ("Record", "Return a committed payload with its positive position, stable event ID and optional correlation ID. Read records in increasing position order."),
+                ("Link", "Attach this to the outgoing command or event. The source event ID becomes the cause. The correlation ID passes through unchanged."),
+            ] },
+            Topic { title: "Run a projection", entries: [
+                ("Reactor", "Keep one synchronous projection and its application context together. The context can hold source records, a destination and checkpoint storage."),
+                ("Reactor.new", "Pass the context and last saved position. Use zero to start from the beginning."),
+                ("Reactor.drive", "Read the next record after the checkpoint, deliver its payload and link, then save its position. Repeat until the reader returns None or a step fails."),
+                ("Signal", "Start catches up before the host becomes ready. Wake processes new records. Stop drains the tail before closing."),
+                ("Reactor.checkpoint", "Return the last successfully saved position, or the initial position if no save succeeded."),
+                ("Reactor.phase", "Inspect the lifecycle after a drive call."),
+                ("Phase", "A new reactor starts once. Running accepts Wake and Stop. Stopped and Failed are terminal."),
+                ("Failure", "InvalidSignal leaves the phase unchanged. Invalid positions, empty IDs and read, delivery or checkpoint failures terminate the run. A failed save may require redelivery."),
+            ] },
+            Topic { title: "Plan a retry", entries: [
+                ("Backoff", "Compute capped delays in whole milliseconds. The application controls which failures to retry, when to sleep and when to stop."),
+                ("Backoff.new", "Choose positive TimeLimit bounds and an integer multiplier. Use one for a constant delay."),
+                ("Backoff.delay_ms", "Attempt one returns the initial delay. Each subsequent delay grows by the multiplier up to the maximum."),
+                ("PolicyError", "Reject attempt zero, a zero multiplier or a maximum below the initial delay."),
+            ] },
+        ],
         .Actors => [
             Topic { title: "Run a worker pool", entries: [
                 ("System", "Own the address sequence for local workers. Addresses are unique within one system."),

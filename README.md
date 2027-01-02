@@ -1,7 +1,8 @@
 # Moon-Lander for Blood
 
-`moon_lander` 0.9.0 provides an application host, typed configuration,
-request dispatch, notification publication, diagnostics and structured logging.
+`moon_lander` 0.10.0 provides an application host, typed configuration,
+request dispatch, notification publication, checkpointed event processing,
+diagnostics and structured logging.
 Optional packages add deadlines, concurrent delivery and local actors.
 The [Moon-Lander Suite](https://github.com/moonrockz/moon-lander-suite)
 owns the hosting model in `kb/hosting.md`, the portable requirements in
@@ -21,7 +22,7 @@ to run the site locally.
 ## Find a capability
 
 Install the core package at `pkg/moon_lander` for hosting, configuration,
-requests, ordered publication, diagnostics and logging. Add the optional
+requests, ordered publication, eventing, diagnostics and logging. Add the optional
 `pkg/moon_lander.tasks` package for deadlines, cancellation and concurrent publication.
 Use `pkg/moon_lander.actors` for local workers, schedules and bounded gather.
 Each optional package depends directly on the core.
@@ -33,6 +34,7 @@ Each optional package depends directly on the core.
 | [`moon_lander.mediator`](pkg/moon_lander/mediator) | `send`, `Middleware`, `Topic.publish` | [Send a request or publish a notification](examples/quickstart/mediator.blood) |
 | [`moon_lander.diagnostics`](pkg/moon_lander/diagnostics) | `Code.parse`, `from_config`, `from_binding` | [Match a configuration failure](examples/quickstart/diagnostics.blood) |
 | [`moon_lander.logging`](pkg/moon_lander/logging) | `Logger.write`, `Logger.report`, `Event.all_properties` | [Capture a build event](examples/quickstart/logging.blood) |
+| [`moon_lander.eventing`](pkg/moon_lander/eventing) | `Reactor.new`, `Reactor.drive`, `Backoff.delay_ms` | [Fulfill an order](examples/quickstart/eventing.blood) or [replay payments](examples/receipts/main.blood) |
 | [`moon_lander.tasks`](pkg/moon_lander.tasks) | `send`, `publish`, `publish_concurrent` | [Limit one subscriber](examples/builds/deadlines/main.blood) or [notify all concurrently](examples/builds/main.blood) |
 | [`moon_lander.actors`](pkg/moon_lander.actors) | `System.run`, `Pool.next`, `Schedule.exponential`, `gather` | [Route jobs to two workers](examples/workers/main.blood) |
 
@@ -302,6 +304,21 @@ Worker 1: 40 ms
 Worker 2: 60 ms
 ```
 
+### Recover from a failed checkpoint save
+
+The [receipts app](examples/receipts/main.blood) processes two payments of
+250 and 500 cents. Its first checkpoint save fails after the first receipt
+has been issued. The app resumes at the last saved position and uses the
+payment ID to recognize the replay.
+
+```sh
+blood_local run receipts.main
+```
+
+```text
+2 receipts, 750 cents, checkpoint 2
+```
+
 ### Compare direct dependents
 
 ```sh
@@ -366,7 +383,7 @@ cd "$consumer"
 cat > package.blood <<'BLOOD'
 Package {
     name: "shipping"
-    version: "0.9.0"
+    version: "0.10.0"
     toolchain: "0.0.30"
     caps: []
 }
@@ -483,6 +500,36 @@ blood_local pkg add "$url" --rev "$rev" --path pkg/moon_lander.tasks --caps Sche
 Provide `std.tasks.PoolTasks` in the application or test. The core package
 continues to work with `caps: []`. See the [workspace example](examples/builds/package.blood)
 for the local dependency declarations.
+
+## React to committed events
+
+Use [`moon_lander.eventing`](pkg/moon_lander/eventing) from the core package.
+The [standalone example](examples/quickstart/eventing.blood) works with
+`caps: []`. Construct a `Reactor` with your application context and the
+last saved position, using zero for a new projection.
+
+Call `drive` with a signal and three callbacks. Each callback can use
+the caller's effects and returns a typed result.
+
+1. Read the first committed `Record<T>` after the given position, or
+   return `None` at the current end. Positions must increase and may have gaps.
+2. Deliver the payload with its `Link`. The source event ID becomes the
+   cause. The optional correlation ID passes through unchanged.
+3. Save the position. The reactor advances its checkpoint only after success.
+
+The [hosted shipment test](pkg/moon_lander/eventing/reactor_tests.blood)
+drives `.Start` during service startup, `.Wake` after committing an order
+and `.Stop` in the shutdown hook. Each call runs synchronously until the
+reader reports the end or a step fails. Quiesce producers before stopping.
+A failed reactor is terminal. Start a fresh one from the stored checkpoint
+and account for possible duplicate delivery if a save failed.
+
+`Backoff.new(initial, maximum, multiplier)` takes two checked
+`configuration.TimeLimit` values and a positive multiplier. Retry attempts
+start at one. With 2 ms, 15 ms and a multiplier of 3, `delay_ms` returns
+2, 6, 15 and 15 for the first four attempts. The application owns the
+retry budget, waits and cancellation. Only the receipts example needs
+`.Scheduler` for its retry waits and `.Stdio` for output.
 
 ## Run local actors
 

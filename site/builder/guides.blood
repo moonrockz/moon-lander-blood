@@ -84,6 +84,21 @@ priv fn mediator(mut v: web.View<()>, source: str) {
     v.link(guide_url(.Tasks)) { v => v.text("Run subscribers concurrently →") }
 }
 
+priv fn eventing(mut v: web.View<()>, example: str) {
+    v.h2 { v => v.text("From an order to a shipment") }
+    v.p { v => v.text("The core package supplies the reactor. Your application reads committed events, delivers each result and saves the checkpoint. This in-memory example needs no host grants.") }
+    snippet(mut v, "eventing.blood", example)
+    v.p { v => v.text("The order and shipment share checkout-7. The shipment also records order-9 as its immediate cause. Save the link with the output so a later replay can recognize the same order.") }
+    v.h2 { v => v.text("Connect the reactor to a host") }
+    v.p { v => v.text("Register Start and Stop hooks. On Start, drive the reactor from the stored checkpoint until the reader returns None. After committing a new order, send Wake. On Stop, drain the remaining records before the host reports Stopped.") }
+    v.link("${repo()}/blob/main/pkg/moon_lander/eventing/reactor_tests.blood") { v => v.text("Read the hosted fulfillment test →") }
+    v.h2 { v => v.text("Recover after a failed save") }
+    v.p { v => v.text("Delivery can succeed before checkpoint storage fails. Start a fresh reactor at the last saved position and deduplicate deliveries by event ID. The receipts example fails its first save deliberately, then replays the first payment. The total stays at 750 cents for two receipts.") }
+    snippet(mut v, "Shell", "blood_local run receipts.main")
+    v.p { v => v.text("Backoff.delay_ms starts at attempt one. With a 2 ms initial delay, a multiplier of 3 and a 15 ms cap, the first four delays are 2, 6, 15 and 15 ms. The example uses Blood’s scheduler for the wait and allows three retries.") }
+    v.link("${repo()}/blob/main/examples/receipts/main.blood") { v => v.text("See retries and duplicate detection →") }
+}
+
 priv fn actors(mut v: web.View<()>, source: str) {
     v.h2 { v => v.text("Install the actor package") }
     v.p { v => v.text("Pin the core and actor packages to the same revision and grant .Scheduler to moon_lander.actors. This example uses .Stdio to print the totals. Run it with the native Blood pool.") }
@@ -145,7 +160,7 @@ priv fn logging(mut v: web.View<()>, source: str) {
 }
 
 priv fn coverage(mut v: web.View<()>) {
-    v.h2 { v => v.text("56 of 58 suite cases") }
+    v.h2 { v => v.text("58 of 58 suite cases") }
     v.p { v => v.text("The suite defines the portable contracts. The Blood check matches each supported case ID and scenario name to a passing native test at the locked suite revision.") }
     entry(mut v, "moon_lander.hosting", "All eight @case.host.* scenarios cover registration, lifecycle order, preparation, reuse, late listeners, stop requests, partial startup and failures.")
     entry(mut v, "moon_lander.configuration", "Nine @case.config.* cases cover resolution, nine @case.binding.* cases cover typed decoding and validation, five @case.time-limits.* cases cover durations and six @case.profiles.* cases cover profile selection.")
@@ -154,8 +169,9 @@ priv fn coverage(mut v: web.View<()>) {
     entry(mut v, "moon_lander.logging", "@case.logging.context and @case.logging.template check property order, types and rendering.")
     entry(mut v, "moon_lander.tasks", "@case.j2.concurrent checks overlapping delivery. The @case.j2.local-limit, @case.j2.call-limit, @case.j2.cancel-send and @case.j2.cancel-publish cases cover deadlines, caller cancellation and cleanup.")
     entry(mut v, "moon_lander.actors", "The @case.j2.counter, @case.j2.events, @case.j2.workers, @case.j2.gather and @case.j2.schedule cases cover mailbox order, lifecycle identity, routing, concurrent branches and capped delays.")
-    v.h2 { v => v.text("Remaining work") }
-    v.p { v => v.text("The two remaining scenarios cover retry delays and a hosted shipment reactor with checkpointing. The current host is synchronous and uses ASCII service identifiers.") }
+    entry(mut v, "moon_lander.eventing", "@case.j2.retry checks one-based capped delays. @case.j2.shipment verifies cause, correlation, fulfillment and a saved checkpoint at host shutdown.")
+    v.h2 { v => v.text("Binding limits") }
+    v.p { v => v.text("The host and reactor run synchronously. Applications supply storage, retry budgets and duplicate detection. Passing the pinned suite verifies these scenarios only.") }
     v.link("${repo()}/blob/main/docs/coverage.md") { v => v.text("Reproduce the coverage check") }
     v.h2 { v => v.text("Shared requirements") }
     v.p { v => v.text("Use the Moon-Lander Suite for the hosting model, capability contracts and scenarios across language bindings.") }
@@ -164,7 +180,7 @@ priv fn coverage(mut v: web.View<()>) {
 
 priv fn guide(mut v: web.View<()>, page: Page, example: str, timed: str) {
     let label = match page {
-        .Hosting | .Configuration | .Mediator | .Diagnostics | .Logging | .Tasks | .Actors => module_name(page),
+        .Hosting | .Configuration | .Mediator | .Diagnostics | .Logging | .Tasks | .Actors | .Eventing => module_name(page),
         .Coverage => "Suite conformance", _ => "Getting started",
     }
     v.el("article", class: "wrap") { v =>
@@ -178,6 +194,7 @@ priv fn guide(mut v: web.View<()>, page: Page, example: str, timed: str) {
             .Quickstart => quickstart(mut v), .Hosting => hosting(mut v, example),
             .Configuration => configuration(mut v, example),
             .Diagnostics => diagnostics(mut v, example), .Logging => logging(mut v, example),
+            .Eventing => eventing(mut v, example),
             .Actors => actors(mut v, example), .Tasks => tasks(mut v, example, timed), .Mediator => mediator(mut v, example), .Coverage => coverage(mut v), .Overview | .Reference => (),
         }
         v.link("${base()}/#capabilities", class: "button") { v => v.text("All capabilities"); arrow(mut v) }
