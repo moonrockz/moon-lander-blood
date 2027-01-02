@@ -7,16 +7,17 @@ pub struct Options {
     pub file: Option<str> = .None
     pub deployment: Option<Deployment> = .None
     pub profiles: Option<Profiles> = .None
+    pub policy: MergePolicy = .{}
 }
 
 @derive(Eq, Show)
-pub enum Source { Defaults, File(str), Environment(str) }
+pub enum Source { Defaults, File(str), Environment(str), Named(str) }
 
 pub fn Source.label(source: Source) -> str {
     match source {
         .Defaults => "defaults",
         .File(path) => path.clone(),
-        .Environment(name) => name.clone(),
+        .Environment(name) | .Named(name) => name.clone(),
     }
 }
 
@@ -24,7 +25,7 @@ pub fn Source.label(source: Source) -> str {
 pub enum Error {
     InvalidApp, UnsupportedFile(str), MissingFile(str), UnreadableFile(str),
     InvalidToml { source: Source, line: u64, column: u64 },
-    InvalidVariable(str),
+    InvalidVariable(str), InvalidDocument(Source),
     Control { source: str, path: str, rule: str },
 }
 
@@ -36,6 +37,7 @@ pub fn Error.message(error: Error) -> str {
         .MissingFile(path) => "Configuration file $path was not found",
         .UnreadableFile(path) => "Cannot read configuration file $path",
         .InvalidToml { source, line, column } => "Invalid TOML in ${source.label()} at line $line, column $column",
+        .InvalidDocument(source) => "Expected a table in ${source.label()}",
         .InvalidVariable(name) => "Invalid configuration path in $name",
         .Control { source, path, rule } => "Invalid $path in $source ($rule)",
     }
@@ -76,6 +78,7 @@ pub fn Snapshot.at(snapshot: Snapshot, parts: [str]) -> Option<Setting> {
 
 priv fn find(node: Branch, parts: [str]) -> Option<Setting> {
     if parts.is_empty() { return node.leaf.clone() }
+    if node.leaf is .Some { return .None }
     for child in node.children {
         if child.key == parts[0] { return find(child, parts[1..]) }
     }
@@ -87,31 +90,46 @@ pub fn Snapshot.lookup(snapshot: Snapshot, path: str) -> Option<Setting> {
     snapshot.at(path.split("."))
 }
 
-priv fn child_index(mut node: Branch, key: str) -> u64 {
+// Build a missing branch off-tree so a null-only input never creates a visible key.
+priv fn overlay_child(
+    mut node: Branch, key: str, path: [str], value: Value, source: Source,
+    rank: u64, policy: MergePolicy,
+) -> bool {
     for i in 0..node.children.len() {
-        if node.children[i].key == key { return i }
+        if node.children[i].key == key {
+            return overlay(mut node.children[i], path, value, source, rank, policy)
+        }
     }
-    node.children.push(Branch { key: key.clone() })
-    node.children.len() - 1
+    let child = Branch { key: key.clone() }
+    if !overlay(mut child, path, value, source, rank, policy) { return false }
+    node.children.push(move child)
+    true
 }
 
-// Only replace an existing scalar if the new subtree supplies at least one leaf.
-priv fn overlay(mut node: Branch, path: [str], value: Value, source: Source, rank: u64) -> bool {
+priv fn overlay(
+    mut node: Branch, path: [str], value: Value, source: Source, rank: u64,
+    policy: MergePolicy, root: bool = false,
+) -> bool {
     let changed = false
     if !path.is_empty() {
-        let i = child_index(mut node, path[0])
-        changed = overlay(mut node.children[i], path[1..], value, source, rank)
-    } else if value is .Object(fields) {
-        // Preserve an explicit empty table for binding, separately from paths
-        // created while traversing a null-only override.
-        if fields.is_empty() && node.leaf is .None {
-            node.rank = rank
-            node.empty_table = .Some(source.clone())
+        changed = overlay_child(mut node, path[0], path[1..], value, source, rank, policy)
+    } else if value is .Object(fields) && (root || !is_atomic(policy, value)) {
+        // An ordinary empty table displaces an atomic table but keeps ordinary siblings.
+        if fields.is_empty() {
+            if node.leaf is .Some(Setting { value: .Object, .. }) {
+                node.leaf = .None
+                node.children = []
+            }
+            if node.leaf is .None {
+                node.rank = rank
+                node.empty_table = .Some(source.clone())
+                return true
+            }
+            return false
         }
         for (key, field) in fields {
             if field is .Null { continue }
-            let i = child_index(mut node, key)
-            if overlay(mut node.children[i], [], field, source, rank) { changed = true }
+            if overlay_child(mut node, key, [], field, source, rank, policy) { changed = true }
         }
     } else {
         node.rank = rank
@@ -150,7 +168,7 @@ priv fn toml_value(input: toml.Value) -> Value {
 // Extract controls before ordinary settings merge so the reserved table
 // never appears in a binding, even when selection is explicitly disabled.
 priv fn apply_toml(
-    mut snapshot: Snapshot, input: str, source: Source, rank: u64, standard: bool,
+    mut snapshot: Snapshot, input: str, source: Source, rank: u64, standard: bool, policy: MergePolicy,
 ) -> Option<Value> fails { Error } {
     let document = toml.parse(input) catch {
         toml.Error { line, col, .. } => fail .InvalidToml { source: source.clone(), line, column: col },
@@ -168,16 +186,20 @@ priv fn apply_toml(
             }
         }
     }
-    let _ = overlay(mut snapshot.root, [], .Object(fields), source, rank)
+    let _ = overlay(mut snapshot.root, [], .Object(fields), source, rank, policy, true)
     controls
 }
 
-priv fn primary_path(options: Options) -> str fails { Error } {
-    if options.app.is_empty() { fail .InvalidApp }
-    for i in 0..options.app.len() {
-        let ch = options.app.byte(i)
+priv fn check_app(app: str) fails { Error } {
+    if app.is_empty() { fail .InvalidApp }
+    for i in 0..app.len() {
+        let ch = app.byte(i)
         if !std.text.is_ascii_alnum(ch) && ch != '-' && ch != '_' { fail .InvalidApp }
     }
+}
+
+priv fn primary_path(options: Options) -> str fails { Error } {
+    check_app(options.app)?
     if options.file is .Some(path) {
         if !path.ends_with(".toml") { fail .UnsupportedFile(path.clone()) }
         return path.clone()
@@ -195,12 +217,12 @@ priv fn discover(
         deployment: deployment_for(options, env)?
         profiles: selector_for(options, env)?
     }
-    let _ = apply_toml(mut snapshot, options.defaults, .Defaults, 0, false)?
+    let _ = apply_toml(mut snapshot, options.defaults, .Defaults, 0, false, options.policy)?
     let primary = read(path)?
     let standard = std.path.file_name_view(path) is .Some(name) && name == "${options.app}.toml"
     let controls: Option<Value> = .None
     if primary is .Some(input) {
-        controls = apply_toml(mut snapshot, input, .File(path.clone()), 1, standard)?
+        controls = apply_toml(mut snapshot, input, .File(path.clone()), 1, standard, options.policy)?
     } else if options.file is .Some {
         fail .MissingFile(path)
     }
@@ -223,11 +245,12 @@ priv fn discover(
             snapshot.candidates.push(.{ path: file.clone(), loaded: contents is .Some })
             if contents is .Some(text) {
                 let rank = snapshot.candidates.len()
-                let _ = apply_toml(mut snapshot, text, .File(file.clone()), rank, false)?
+                let _ = apply_toml(mut snapshot, text, .File(file.clone()), rank, false, options.policy)?
             }
         }
     }
-    apply_environment(mut snapshot, options, env)?
+    let next = snapshot.candidates.len() + 1
+    let _ = apply_environment(mut snapshot, options.app, env, options.policy, options.deployment is .Some, next)?
     snapshot
 }
 

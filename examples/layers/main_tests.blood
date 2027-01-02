@@ -1,0 +1,23 @@
+namespace layers
+
+test "the application reads YAML and reports sources without printing credentials" {
+    provide { std.sys.Stdio.Capture } {
+        assert main() == 0
+        assert std.sys.Stdio.Capture.stdout_text()? ==
+            "credential from member.toml\nfile.name from workspace.yaml\nformat from command line\nnamespace from system.toml\nscale from TOOL_CODEGEN__AVRO__SCALE\n"
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+    let snapshot = settings()?
+    assert snapshot.keys([]) == .Some(["codegen"])
+    let .Some(entry) = snapshot.at(["codegen", "avro", "file.name"]) else { assert false; return }
+    assert entry.value is .Text("schema")
+    assert snapshot.lookup("codegen.avro.credential.env") is .None
+    assert snapshot.lookup("codegen.avro.format") is .Some(moon_lander.configuration.Setting { value: .Text("binary"), .. })
+    assert snapshot.lookup("codegen.avro.scale") is .Some(moon_lander.configuration.Setting { value: .Integer(4), .. })
+}
+
+test "the sample adapter rejects unsupported YAML instead of dropping keys" {
+    for input in ["[one, two]", "name: [a, b]", "field: a\nfield: b", "key: &ref value", "field: ["] {
+        assert (try project(input)) is .Err(.InvalidYaml)
+    }
+}

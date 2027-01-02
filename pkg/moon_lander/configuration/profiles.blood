@@ -46,12 +46,12 @@ priv fn control(source: str, path: str, rule: str) -> Error {
     .Control { source: source.clone(), path: path.clone(), rule: rule.clone() }
 }
 
-priv fn variable(app: str, suffix: str, env: [(str, str)]) -> Option<(str, str)> {
-    let key = std.text.ascii_lower_str(app).replace("-", "_")
+priv fn variable(options: Options, suffix: str, env: [(str, str)]) -> Option<(str, str)> {
+    let key = std.text.ascii_lower_str(options.app).replace("-", "_")
     key.push(suffix)
     let winner: Option<(str, str)> = .None
     for (name, value) in env {
-        if !std.text.eq_ignore_ascii_case(name, key) { continue }
+        if !std.text.eq_ignore_ascii_case(name, key) || excluded(options.policy, name) { continue }
         if winner is .Some(previous) && std.text.cmp(previous.0, name) is .Greater { continue }
         winner = .Some((name.clone(), value.clone()))
     }
@@ -77,7 +77,7 @@ priv fn deployment_name(name: str, source: str) -> Option<str> fails { Error } {
 priv fn deployment_for(options: Options, env: [(str, str)]) -> Option<str> fails { Error } {
     let .Some(policy) = options.deployment else { return .None }
     if policy.name is .Some(name) { return deployment_name(name, "deployment.name")? }
-    if variable(options.app, "_environment", env) is .Some((key, value)) && !value.is_empty() {
+    if variable(options, "_environment", env) is .Some((key, value)) && !value.is_empty() {
         return deployment_name(value, key)?
     }
     if policy.fallback is .Some(name) { return deployment_name(name, "deployment.fallback")? }
@@ -115,7 +115,7 @@ priv fn selector_for(options: Options, env: [(str, str)]) -> Option<ProfileResol
             .Some(.{ selector: .Explicit, roots: names.clone() })
         },
         .Automatic => {
-            let .Some((key, raw)) = variable(options.app, "_profiles", env) else {
+            let .Some((key, raw)) = variable(options, "_profiles", env) else {
                 return .Some(.{ selector: .Fallback })
             }
             if trim_selector(raw).is_empty() { return .Some(.{ selector: .Disabled(key) }) }

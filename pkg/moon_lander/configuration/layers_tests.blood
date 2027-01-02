@@ -1,0 +1,162 @@
+namespace moon_lander.configuration
+
+priv fn reference(value: Value) -> bool {
+    let .Object(fields) = value else { return false }
+    fields.len() == 1 && fields[0].0 == "env" && fields[0].1 is .Text
+}
+
+test "@case.layers.order Later layers override individual settings in caller order" {
+    let layers: Vec<Layer> = [
+        .Toml { source: .File("system.toml"), text: "mode='safe'\ntargets=['one','two']" },
+        .Parsed { source: .File("project.yaml"), document: .Object([
+            ("mode", .Text("fast")), ("targets", .Array([.Text("three")])),
+        ]) },
+        .Environment([("APP_MODE", "debug")]),
+        .Parsed { source: .Named("command line"), document: .Object([("mode", .Text("check"))]) },
+    ]
+    let before = merge("app", layers[..3])?
+    check_text(before, "mode", "debug", .Environment("APP_MODE"))
+    let result = merge("app", layers)?
+    check_text(result, "mode", "check", .Named("command line"))
+    let .Some(setting) = result.lookup("targets") else { assert false; return }
+    assert setting.source == .File("project.yaml")
+    let .Array(items) = setting.value else { assert false; return }
+    assert items.len() == 1 && items[0] is .Text("three")
+
+    let project_last = merge("app", [
+        layers[0].clone(), layers[2].clone(), layers[3].clone(), layers[1].clone(),
+    ])?
+    check_text(project_last, "mode", "fast", .File("project.yaml"))
+}
+
+test "@case.layers.keys An extension can enumerate literal keys and trace leaves" {
+    let result = merge("app", [
+        .Toml { source: .File("project.toml"), text: "[plugins.export]\n'file.name'='items'\nextra={}" },
+        .Parsed { source: .Named("user"), document: .Object([("plugins", .Object([
+            ("export", .Object([("format", .Text("json"))])),
+        ]))]) },
+    ])?
+    assert result.keys([]) == .Some(["plugins"])
+    assert result.keys(["plugins", "export"]) == .Some(["extra", "file.name", "format"])
+    assert result.keys(["plugins", "export", "extra"]) == .Some([])
+    assert result.keys(["plugins", "export", "missing"]) is .None
+    let .Some(entry) = result.at(["plugins", "export", "file.name"]) else { assert false; return }
+    assert entry.value is .Text("items") && entry.source == .File("project.toml")
+    assert result.lookup("plugins.export.file.name") is .None
+    check_text(result, "plugins.export.format", "json", .Named("user"))
+    let .Some(.Object(fields)) = result.value_at(["plugins", "export"]) else { assert false; return }
+    assert fields.len() == 3
+    assert fields[0].0 == "file.name" && fields[0].1 is .Text("items")
+    assert fields[1].0 == "extra" && fields[1].1 is .Object
+    assert fields[2].0 == "format" && fields[2].1 is .Text("json")
+}
+
+test "@case.layers.exclusions Reserved variables leave nested overrides available" {
+    let result = merge("app", [
+        .Toml { source: .File("project.toml"), text: "workspace.name='shop'" },
+        .Environment([("app_workspace", "other"), ("APP_LOG_LEVEL", "debug"), ("APP_WORKSPACE__PORT", "80")]),
+    ], .{ ignored_names: ["APP_WORKSPACE"], ignored_prefixes: ["app_log_"] })?
+    check_text(result, "workspace.name", "shop", .File("project.toml"))
+    assert result.lookup("log_level") is .None
+    let .Some(entry) = result.lookup("workspace.port") else { assert false; return }
+    assert entry.value is .Integer(80) && entry.source == .Environment("APP_WORKSPACE__PORT")
+}
+
+test "@case.layers.atomic An atomic table replaces an entire subtree" {
+    let result = merge("app", [
+        .Toml { source: .Named("project"), text: "credential={user='a',password='b'}" },
+        .Toml { source: .Named("user"), text: "credential={env='TOKEN'}" },
+    ], .{ atomic: .Some(reference) })?
+    let .Some(entry) = result.lookup("credential") else { assert false; return }
+    assert entry.source == .Named("user") && reference(entry.value)
+    let .Object(fields) = entry.value else { assert false; return }
+    assert fields[0].1 is .Text("TOKEN")
+    assert result.keys(["credential"]) is .None
+    assert result.lookup("credential.user") is .None && result.lookup("credential.password") is .None
+    assert result.lookup("credential.env") is .None
+    assert result.value_at(["credential", "env"]) is .None
+}
+
+test "@case.layers.expand A later ordinary table replaces an atomic setting" {
+    let result = merge("app", [
+        .Toml { source: .Named("project"), text: "credential={env='TOKEN'}" },
+        .Toml { source: .Named("user"), text: "credential.user='sam'" },
+    ], .{ atomic: .Some(reference) })?
+    assert result.lookup("credential") is .None
+    assert result.keys(["credential"]) == .Some(["user"])
+    check_text(result, "credential.user", "sam", .Named("user"))
+}
+
+test "@case.layers.root A decoded document requires a table root" {
+    let result = try merge("app", [.Parsed { source: .Named("project"), document: .Text("private-value") }])
+    let .Err(error) = result else { assert false; return }
+    assert error == .InvalidDocument(.Named("project"))
+    assert error.message() == "Expected a table in project"
+    assert moon_lander.diagnostics.from_config(error).code.raw == "config.invalid-document"
+}
+
+test "a later empty table clears an atomic reference but preserves ordinary table leaves" {
+    let result = merge("app", [
+        .Toml { source: .Defaults, text: "auth={env='TOKEN'}\nserver.port=80" },
+        .Parsed { source: .Named("override"), document: .Object([("auth", .Object([])), ("server", .Object([]))]) },
+    ], .{ atomic: .Some(reference) })?
+    assert result.keys(["auth"]) == .Some([])
+    assert result.lookup("auth") is .None
+    assert result.bind<Port>("server")?.port == 80
+}
+
+test "excluded names are removed before discovery, selector validation and variable parsing" {
+    let options = Options {
+        app: "api", deployment: .Some(.{}), profiles: .Some(.{}),
+        policy: .{
+            ignored_names: ["api_profiles", "API_ENVIRONMENT", "api_bad__"],
+            ignored_prefixes: ["API_LOG_"], atomic: .Some(reference),
+        },
+    }
+    let result = resolve(options, .Some("auth.user='sam'"), [
+        ("API_ENVIRONMENT", "invalid/name"), ("API_PROFILES", "bad name"), ("API_BAD__", "bad"),
+        ("api_log_level", "debug"), ("API_AUTH", r#"{"env":"TOKEN"}"#),
+    ])?
+    assert result.candidates.len() == 1 && result.deployment is .None
+    assert result.keys([]) == .Some(["auth"])
+    assert result.lookup("auth.user") is .None
+    let .Some(auth) = result.lookup("auth") else { assert false; return }
+    assert reference(auth.value) && auth.source == .Environment("API_AUTH")
+}
+
+test "multiple environment layers retain source order in binding errors" {
+    let result = merge("app", [
+        .Environment([("APP_SERVER__PORT__B", "2"), ("APP_SERVER__PORT__A", "1")]),
+        .Toml { source: .File("later.toml"), text: "server.port.c=3" },
+        .Environment([("APP_SERVER__PORT__A", "4")]),
+        .Parsed { source: .Named("cli"), document: .Object([("server", .Object([
+            ("port", .Object([("d", .Integer(5))])),
+        ]))]) },
+    ])?
+    port_error(result, [.Environment("APP_SERVER__PORT__B"), .File("later.toml"),
+        .Environment("APP_SERVER__PORT__A"), .Named("cli")])
+}
+
+test "null-only paths stay absent and explicit empty tables survive materialization" {
+    let empty = merge("app", [])?
+    assert empty.keys([]) == .Some([])
+    assert empty.value_at([]) is .Some(.Object)
+    let result = merge("app", [
+        .Parsed { source: .Named("cli"), document: .Object([
+            ("ghost", .Object([("ignored", .Null)])), ("empty", .Object([])),
+        ]) },
+        .Environment([("APP_OTHER__GHOST", r#"{"ignored":null}"#)]),
+    ])?
+    assert result.keys([]) == .Some(["empty"])
+    assert result.keys(["ghost"]) is .None && result.value_at(["other"]) is .None
+    let .Some(.Object(fields)) = result.value_at([]) else { assert false; return }
+    assert fields.len() == 1 && fields[0].0 == "empty"
+}
+
+test "layered input checks the app and preserves safe TOML diagnostics" {
+    assert (try merge("../bad", [])) is .Err(.InvalidApp)
+    let layers: Vec<Layer> = [.Toml { source: .Named("input"), text: "password='private-value" }]
+    let .Err(error) = try merge("app", layers) else { assert false; return }
+    assert error is .InvalidToml { source: .Named("input"), line: 1, .. }
+    assert !error.message().contains("private-value")
+}

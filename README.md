@@ -1,6 +1,6 @@
 # Moon-Lander for Blood
 
-`moon_lander` 0.10.0 provides an application host, typed configuration,
+`moon_lander` 0.11.0 provides an application host, typed configuration,
 request dispatch, notification publication, checkpointed event processing,
 diagnostics and structured logging.
 Optional packages add deadlines, concurrent delivery and local actors.
@@ -30,7 +30,7 @@ Each optional package depends directly on the core.
 | Namespace | Start here | Example |
 | --- | --- | --- |
 | [`moon_lander.hosting`](pkg/moon_lander/hosting) | `Host.new`, `Host.add`, `Host.run` | [Prepare and share state](examples/quickstart/hosting.blood) |
-| [`moon_lander.configuration`](pkg/moon_lander/configuration) | `load`, `resolve`, `Profiles`, `Snapshot.bind`, `TimeLimit.parse` | [Bind server settings](examples/quickstart/configuration.blood) |
+| [`moon_lander.configuration`](pkg/moon_lander/configuration) | `load`, `resolve`, `merge`, `Snapshot.keys`, `Snapshot.bind` | [Bind server settings](examples/quickstart/configuration.blood) or [inspect an extension table](examples/layers/main.blood) |
 | [`moon_lander.mediator`](pkg/moon_lander/mediator) | `send`, `Middleware`, `Topic.publish` | [Send a request or publish a notification](examples/quickstart/mediator.blood) |
 | [`moon_lander.diagnostics`](pkg/moon_lander/diagnostics) | `Code.parse`, `from_config`, `from_binding` | [Match a configuration failure](examples/quickstart/diagnostics.blood) |
 | [`moon_lander.logging`](pkg/moon_lander/logging) | `Logger.write`, `Logger.report`, `Event.all_properties` | [Capture a build event](examples/quickstart/logging.blood) |
@@ -126,6 +126,61 @@ name/value pairs. Both APIs return a snapshot. Use `lookup("server.port")`
 for a dotted path or `at(["server", "port"])` for literal segments.
 Each leaf has a `value` and a `source` of `Defaults`, `File(path)` or
 `Environment(name)`. Missing leaves return `None`.
+
+### Choose your own input order
+
+Use `moon_lander.configuration.merge(app, layers, policy)` when the application
+chooses the files or places command-line settings after environment overrides.
+The [layers example](examples/layers/main.blood) combines system TOML, workspace
+YAML, member TOML, captured variables and a final command-line override.
+It prints the winning sources without exposing values.
+
+```sh
+blood_local run layers.main
+```
+
+```text
+credential from member.toml
+file.name from workspace.yaml
+format from command line
+namespace from system.toml
+scale from TOOL_CODEGEN__AVRO__SCALE
+```
+
+Supply `Layer.Toml` with text and a source, `Layer.Parsed` with a decoded
+`Value.Object` and a source, or `Layer.Environment` with name/value pairs.
+Each layer takes precedence over earlier layers. Place an environment layer
+wherever variables should apply. Explicit layers skip file and profile
+discovery. Use `Source.Named("command line")` for an application-defined origin.
+The example's YAML adapter accepts nested mappings with text values. The
+application owns parsing and validation for other formats. Only this example
+depends on Blood's `yaml` library.
+
+For an extension with unknown settings, call
+`snapshot.keys(["codegen", "avro"])` to get sorted immediate keys or
+`snapshot.value_at(["codegen", "avro"])` to copy the merged table.
+An empty segment list selects the root. An explicit empty table has
+`Some([])` keys. Missing paths and leaves have `None` keys. Use
+`snapshot.at(["codegen", "avro", "file.name"])` for the value and source
+of a literal key containing a dot.
+
+The optional `MergePolicy` also works through `Options.policy` on `resolve`
+and `load`. Exclusions apply before selector lookup and variable decoding.
+
+- `ignored_names` matches full names without regard to ASCII case. Excluding
+  `TOOL_WORKSPACE` leaves `TOOL_WORKSPACE__PORT` available.
+- `ignored_prefixes` skips whole families such as `TOOL_LOG_`.
+- `atomic` accepts a predicate on incoming tables below the document root.
+  A match replaces the old subtree with a single setting. The [quickstart](examples/quickstart/configuration.blood)
+  treats a table containing only a text field named `env` as one value.
+  Atomic values retain their contents. Applications control secret resolution
+  and redaction. Avoid logging complete snapshots.
+
+**Upgrading from 0.10.0.** Include `Source.Named` and `Error.InvalidDocument`
+in exhaustive matches. A decoded non-table root produces
+`config.invalid-document`. For malformed TOML, `Error.InvalidToml` retains
+the source, line and column. Parser text is omitted because it can contain
+the setting value.
 
 ### Select a deployment and profiles
 
@@ -383,7 +438,7 @@ cd "$consumer"
 cat > package.blood <<'BLOOD'
 Package {
     name: "shipping"
-    version: "0.10.0"
+    version: "0.11.0"
     toolchain: "0.0.30"
     caps: []
 }
