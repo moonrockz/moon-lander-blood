@@ -1,0 +1,102 @@
+namespace gate
+
+priv const POLICY: str = r#"package host.gate
+
+import rego.v1
+
+default allow := false
+
+allow if {
+    input.command in {"compare", "show"}
+    some role in input.roles
+    input.command in data.permissions[role]
+    not input.disabled
+}
+
+deny contains "account is disabled" if {
+    input.disabled
+}
+
+deny contains sprintf("command '%s' is not permitted", [input.command]) if {
+    not input.disabled
+    not allow
+}
+"#
+
+priv const PERMISSIONS: str = r#"{"permissions":{"viewer":["show"],"operator":["show","compare"]}}"#
+
+@derive(std.Json)
+priv struct Command {
+    command: str
+    roles: Vec<str>
+    disabled: bool = false
+}
+
+priv struct State {
+    gate: moon_lander.policy.Gate
+    lines: Vec<str> = []
+}
+
+priv fn dispatch(gate: moon_lander.policy.Gate, req: Command) -> Result<str, moon_lander.mediator.Rejected> {
+    let guard: moon_lander.mediator.Middleware<moon_lander.policy.Gate, Command, str> = .{
+        before: .Some({ policy, command => policy.enforce(command, "denied by policy") })
+    }
+    try moon_lander.mediator.send(gate, req, [guard]) { _, command =>
+        "allowed: ${command.command}"
+    }
+}
+
+priv fn run_demo() -> Result<Vec<str>, moon_lander.hosting.HostError> {
+    let host = moon_lander.hosting.Host.new<()>()
+    let outcome = host.run<(), State>(
+        { =>
+            let compiled = moon_lander.policy.Gate.compile(POLICY, "data.host.gate.allow") catch {
+                err => return .Err(.Configuration(err.message())),
+            }
+            let with_data = compiled.with_data_json(PERMISSIONS) catch {
+                err => return .Err(.Configuration(err.message())),
+            }
+            let gate = with_data.with_deny_query("data.host.gate.deny") catch {
+                err => return .Err(.Configuration(err.message())),
+            }
+            .Ok(State { gate })
+        },
+        { _, _ => () },
+        { _, _, _ => .Ok(()) },
+        { run =>
+            let requests = [
+                Command { command: "compare", roles: ["operator"] },
+                Command { command: "compare", roles: ["viewer"] },
+            ]
+            for req in requests {
+                match dispatch(run.services.gate, req) {
+                    .Ok(line) => run.services.lines.push(line),
+                    .Err(moon_lander.mediator.Rejected { reason }) => run.services.lines.push("denied: $reason"),
+                }
+            }
+            .Ok(())
+        },
+    )
+    if !outcome.failures.is_empty() {
+        return .Err(outcome.failures[0].error.clone())
+    }
+    match outcome.services {
+        .Some(state) => .Ok(state.lines),
+        .None => .Err(.Application("host exited without state")),
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    match run_demo() {
+        .Ok(lines) => {
+            for line in lines {
+                std.sys.Stdio.write_out("$line\n") catch { std.sys.IoError { .. } => return 1 }
+            }
+            0
+        },
+        .Err(err) => {
+            std.sys.Stdio.eprintln("$err")
+            1
+        },
+    }
+}

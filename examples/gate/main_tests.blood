@@ -1,0 +1,9 @@
+namespace gate
+
+test "hosted Rego gate permits operator compare and denies viewer compare" {
+    let lines = run_demo()?
+    assert lines == [
+        "allowed: compare",
+        "denied: command 'compare' is not permitted",
+    ]
+}

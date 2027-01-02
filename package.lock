@@ -1,6 +1,15 @@
 Lock {
   deps: [
     LockedDep {
+      name: "rego"
+      url: "https://github.com/moonrockz/rego.blood.git"
+      version: "0.1.2"
+      ref: "refs/tags/v0.1.2"
+      commit: "ee0fc74453c567eb7c15160ee030ef11c95666c3"
+      hash: "blake3:6a56f7b3ba2404096cc1e88b5ae513a7ec70f12ff868616f705d98dc37e114e0"
+      path: "pkg/rego"
+    }
+    LockedDep {
       name: "toml"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"

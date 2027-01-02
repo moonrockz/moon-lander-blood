@@ -1,0 +1,301 @@
+namespace moon_lander.policy
+
+/// Policy compilation, configuration or evaluation failure.
+@derive(Eq, Show)
+pub enum Error {
+    InvalidPolicy { line: u64, message: str }
+    InvalidQuery(str)
+    InvalidData(str)
+    BudgetExceeded(u64)
+    Evaluation(str)
+}
+
+/// Format a safe diagnostic summary for a policy failure.
+pub fn Error.message(error: Error) -> str {
+    match error {
+        .InvalidPolicy { line, message } => "Invalid Rego policy at line $line: $message",
+        .InvalidQuery(reason) => "Invalid Rego query: $reason",
+        .InvalidData(reason) => "Invalid Rego base data: $reason",
+        .BudgetExceeded(budget) => "Rego policy evaluation exceeded its step budget ($budget).",
+        .Evaluation(reason) => "Rego policy evaluation failed: $reason",
+    }
+}
+
+priv fn checked_code(raw: str) -> moon_lander.diagnostics.Code {
+    let items: Vec<moon_lander.diagnostics.Code> = []
+    if (try moon_lander.diagnostics.Code.parse(raw)).ok() is .Some(code) {
+        items.push(code)
+    }
+    items[0].clone()
+}
+
+/// Convert a policy failure to a checked Moon-Lander diagnostic.
+pub fn from_error(error: Error) -> moon_lander.diagnostics.Diagnostic {
+    let raw_code = match error {
+        .InvalidPolicy { .. } => "policy.invalid",
+        .InvalidQuery(_) => "policy.query",
+        .InvalidData(_) => "policy.data",
+        .BudgetExceeded(_) => "policy.budget",
+        .Evaluation(_) => "policy.evaluation",
+    }
+    moon_lander.diagnostics.Diagnostic {
+        code: checked_code(raw_code),
+        message: error.message(),
+    }
+}
+
+/// Deterministic evaluation controls for a compiled Rego gate.
+@derive(Copy)
+pub struct Options {
+    pub budget: u64 = 100000
+    pub now_ns: Option<i64> = .None
+    pub random_seed: Option<[u8; 16]> = .None
+    pub strict_builtin_errors: bool = false
+}
+
+/// Outcome of evaluating a Rego gate against a request input.
+@derive(Eq, Show)
+pub struct Decision {
+    pub allowed: bool
+    pub reasons: Vec<str> = []
+    pub diagnostics: Vec<str> = []
+}
+
+/// Convert a denied decision into a mediator rejection, preserving denial reasons when present.
+pub fn Decision.rejection(decision: Decision, fallback: str) -> Option<moon_lander.mediator.Rejected> {
+    if decision.allowed { return .None }
+    let reason = if decision.reasons.is_empty() {
+        fallback.clone()
+    } else {
+        std.text.join(decision.reasons, "; ")
+    }
+    .Some(moon_lander.mediator.Rejected { reason })
+}
+
+/// A compiled, immutable Rego policy gate with optional base data and denial reasons query.
+pub struct Gate {
+    priv compiled: rego.Policy
+    priv data: std.json.Value
+    priv allow_query: str
+    priv deny_query: Option<str>
+    priv options: Options
+}
+
+priv fn validate_query(query: str) fails { Error } {
+    if query.trim().is_empty() {
+        fail .InvalidQuery("query path must not be blank")
+    }
+}
+
+priv fn map_compile_error(error: rego.Error) -> Error {
+    match error {
+        .Invalid { line, message } => .InvalidPolicy { line, message: message.clone() },
+        other => .InvalidPolicy { line: 1, message: "$other" },
+    }
+}
+
+priv fn map_eval_error(error: rego.Error, budget: u64) -> Error {
+    match error {
+        .Limit => .BudgetExceeded(budget),
+        .UnknownRule(name) => .InvalidQuery("unknown rule '$name'"),
+        .Invalid { line, message } => .InvalidQuery("line $line: $message"),
+        .InvalidData => .InvalidData("base data must be a JSON object"),
+        other => .Evaluation("$other"),
+    }
+}
+
+priv fn to_rego_options(options: Options) -> rego.Options {
+    rego.Options {
+        budget: options.budget,
+        now_ns: options.now_ns,
+        random_seed: options.random_seed,
+        strict_builtin_errors: options.strict_builtin_errors,
+    }
+}
+
+/// Compile one Rego policy module and select the boolean allow query path.
+pub fn Gate.compile(source: str, allow_query: str) -> Gate fails { Error } {
+    Gate.compile_modules([source.clone()], allow_query)?
+}
+
+/// Compile one or more Rego policy modules together and select the boolean allow query path.
+pub fn Gate.compile_modules(sources: [str], allow_query: str) -> Gate fails { Error } {
+    validate_query(allow_query)?
+    if sources.is_empty() {
+        fail .InvalidPolicy { line: 1, message: "expected at least one Rego module" }
+    }
+    let list: Vec<str> = []
+    for src in sources {
+        if src.trim().is_empty() {
+            fail .InvalidPolicy { line: 1, message: "Rego module source must not be empty" }
+        }
+        list.push(src.clone())
+    }
+    let compiled = rego.compile_modules(list) catch {
+        err => fail map_compile_error(err),
+    }
+    Gate {
+        compiled,
+        data: std.json.object().finish(),
+        allow_query: allow_query.trim().clone(),
+        deny_query: .None,
+        options: Options {},
+    }
+}
+
+/// Attach a base JSON object exposed to the policy as `data`.
+pub fn Gate.with_data(move gate: Gate, data: std.json.Value) -> Gate fails { Error } {
+    if !data.is_object() {
+        fail .InvalidData("base data must be a JSON object")
+    }
+    gate.data = data.clone()
+    gate
+}
+
+/// Decode a JSON object string and attach it to the policy as `data`.
+pub fn Gate.with_data_json(move gate: Gate, json_text: str) -> Gate fails { Error } {
+    let parsed = std.json.decode<std.json.Value>(json_text) catch {
+        std.json.Bad { at, expected, .. } =>
+            fail .InvalidData("invalid JSON at byte $at, expected $expected"),
+    }
+    gate.with_data(parsed)?
+}
+
+/// Configure a companion Rego query evaluated on denial to collect human-readable reasons.
+pub fn Gate.with_deny_query(move gate: Gate, query: str) -> Gate fails { Error } {
+    validate_query(query)?
+    gate.deny_query = .Some(query.trim().clone())
+    gate
+}
+
+/// Configure step budget, deterministic clock/random seeds and strict built-in error behavior.
+pub fn Gate.with_options(move gate: Gate, options: Options) -> Gate {
+    gate.options = options
+    gate
+}
+
+/// Return the primary Rego package name declared by the compiled policy.
+pub fn Gate.package_name(gate: Gate) -> str {
+    gate.compiled.package_name.clone()
+}
+
+priv fn collect_reasons(value: std.json.Value, mut reasons: Vec<str>) {
+    match value {
+        .Str { value: s } => {
+            if !s.trim().is_empty() { reasons.push(s.clone()) }
+        },
+        .List { items } => {
+            for i in 0..items.len() {
+                let item = items.get(i)
+                if item.as_str() is .Some(s) && !s.trim().is_empty() {
+                    reasons.push(s.clone())
+                }
+            }
+        },
+        _ => (),
+    }
+    reasons.sort()
+}
+
+/// Evaluate the gate against a JSON input value.
+/// Missing or `false` allow results produce `allowed: false`; non-boolean results fail evaluation.
+pub fn Gate.evaluate(gate: Gate, input: std.json.Value) -> Decision fails { Error } {
+    let opts = to_rego_options(gate.options)
+    let input_opt: Option<std.json.Value> = .Some(input.clone())
+    let allow_report = rego.evaluate_with_diagnostics(
+        gate.compiled,
+        gate.allow_query,
+        input_opt,
+        gate.data,
+        opts,
+    ) catch {
+        err => fail map_eval_error(err, gate.options.budget),
+    }
+
+    let diagnostics: Vec<str> = []
+    for note in allow_report.diagnostics {
+        if note.kind == .Print {
+            diagnostics.push(note.message.clone())
+        }
+    }
+
+    let allowed = match allow_report.value {
+        .None => false,
+        .Some(.Bool { value }) => value,
+        .Some(_) => fail .Evaluation("allow query '${gate.allow_query}' must return a boolean"),
+    }
+
+    let reasons: Vec<str> = []
+    if !allowed && gate.deny_query is .Some(deny_query) {
+        let deny_report = rego.evaluate_with_diagnostics(
+            gate.compiled,
+            deny_query,
+            input_opt,
+            gate.data,
+            opts,
+        ) catch {
+            err => fail map_eval_error(err, gate.options.budget),
+        }
+        for note in deny_report.diagnostics {
+            if note.kind == .Print {
+                diagnostics.push(note.message.clone())
+            }
+        }
+        if deny_report.value is .Some(val) {
+            collect_reasons(val, mut reasons)
+        }
+    }
+
+    Decision { allowed, reasons, diagnostics }
+}
+
+/// Encode a typed JSON-serializable input and evaluate the gate against it.
+pub fn Gate.check<T: std.Json>(gate: Gate, input: T) -> Decision fails { Error } {
+    let encoded = std.json.encode(input)
+    let value = std.json.decode<std.json.Value>(encoded) catch {
+        std.json.Bad { at, expected, .. } =>
+            fail .Evaluation("failed to encode input at byte $at, expected $expected"),
+    }
+    gate.evaluate(value)?
+}
+
+/// Evaluate an arbitrary Rego query against the gate's policy and base data.
+pub fn Gate.query(gate: Gate, query: str, input: std.json.Value) -> Option<std.json.Value> fails { Error } {
+    validate_query(query)?
+    let opts = to_rego_options(gate.options)
+    rego.evaluate_with_options(
+        gate.compiled,
+        query.trim(),
+        .Some(input.clone()),
+        gate.data,
+        opts,
+    ) catch {
+        err => fail map_eval_error(err, gate.options.budget),
+    }
+}
+
+/// Evaluate the gate for use inside a `moon_lander.mediator.Middleware.before` hook.
+/// Accepts any `std.Json` input and fails closed on both policy denials and evaluation errors.
+pub fn Gate.enforce<T: std.Json>(gate: Gate, input: T, fallback: str) -> Option<moon_lander.mediator.Rejected> {
+    let decision = gate.check(input) catch {
+        err => return .Some(moon_lander.mediator.Rejected { reason: err.message() }),
+    }
+    decision.rejection(fallback)
+}
+
+/// Check a Rego gate before dispatching a request through `moon_lander.mediator.send`.
+/// Denials fail with `Rejected`; policy evaluation errors fail with `Error` before the handler runs.
+pub fn authorize<C: ?Discard, Q: ?Discard, R: std.Storable>(
+    gate: Gate,
+    context: C,
+    request: Q,
+    input: std.json.Value,
+    layers: [moon_lander.mediator.Middleware<C, Q, R>],
+    handle: (C, Q) -> R from { handle } fails E,
+) -> R fails { moon_lander.mediator.Rejected, Error, E } {
+    let decision = gate.evaluate(input)?
+    if decision.rejection("denied by policy") is .Some(rejection) {
+        fail rejection
+    }
+    moon_lander.mediator.send(context, request, layers, handle)?
+}
