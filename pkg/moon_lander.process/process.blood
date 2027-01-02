@@ -1,0 +1,114 @@
+namespace moon_lander.process
+
+@derive(Copy, moon_lander.configuration.Bind)
+pub struct Options {
+    pub workers: u16 = 1
+    pub shutdown_timeout: moon_lander.configuration.TimeLimit
+}
+
+priv fn validate(options: Options) -> Vec<moon_lander.configuration.Violation> {
+    if options.workers == 0 || options.workers > 64 {
+        return [.{ fields: ["workers"], message: "Expected 1 to 64 workers" }]
+    }
+    []
+}
+
+pub fn options(snapshot: moon_lander.configuration.Snapshot, section: str) -> Options fails { moon_lander.configuration.BindingError } {
+    snapshot.bind<Options>(section, .Some(validate))?
+}
+
+pub struct Report<S> {
+    pub host: moon_lander.hosting.Outcome<S>
+    pub signal: Option<std.sys.Signal>
+    pub errors: Vec<std.sys.IoError>
+}
+
+pub fn Report.code<S>(report: Report<S>) -> u8 {
+    match report.signal {
+        .Some(.Int) => 130,
+        .Some(.Term) => 143,
+        _ => if !report.errors.is_empty() && report.host.failures.is_empty() { 1 } else { report.host.code },
+    }
+}
+
+priv fn watch(
+    watcher: std.sys.SignalWatcher, stop: std.tasks.CancelSource, done: std.sync.Latch,
+    mut errors: Vec<std.sys.IoError>,
+) -> Option<std.sys.Signal> needs { std.sys.Signals } {
+    let received: Option<std.sys.Signal> = .None
+    loop {
+        let closing = done.try_wait()
+        // A bounded native wait wakes immediately for a signal. Take one
+        // final nonblocking reading if work completed during the wait.
+        let timeout: u64 = if closing { 0 } else { 50_000_000 }
+        let signal = std.sys.Signals.wait(watcher, .Some(timeout)) catch {
+            error => { errors.push(error); stop.cancel(); break },
+        }
+        if received is .None && signal is .Some(value) {
+            received = .Some(value)
+            stop.cancel()
+        }
+        if closing { break }
+        // In-memory watchers return immediately. Give other tasks a turn.
+        if std.sys.Signals.poll_fd(watcher) is .None {
+            let _ = done.wait_timeout(std.time.millis(1))
+        }
+    }
+    received
+}
+
+/// Send structured failure records followed by the final process status.
+pub fn Report.log<S>(
+    report: Report<S>, logger: moon_lander.logging.Logger,
+    sink: (moon_lander.logging.Event) -> () from { sink } fails E,
+) fails E {
+    for failure in report.host.failures { failure.log(logger, sink)? }
+    for error in report.errors {
+        logger.write(.Error, "Host {Stage} failed ({Kind})",
+            [.Str { value: "watcher" }, .Str { value: "${error.kind}" }], sink)?
+    }
+    let signal = match report.signal {
+        .Some(.Int) => "SIGINT", .Some(.Term) => "SIGTERM", _ => "none",
+    }
+    let reason = match report.host.reason {
+        .Completed => "completed", .Requested => "requested",
+        .StartFailed => "start_failed", .Failed => "failed",
+    }
+    logger.write(.Information, "Host {Reason} signal {Signal} code {ExitCode}",
+        [.Str { value: reason }, .Str { value: signal }, std.json.Value.from_u64(report.code().to_u64())], sink)?
+}
+
+/// Compose a host and its supervised workers at the process boundary.
+/// Call before the first fork so Linux workers inherit the signal mask.
+/// Callbacks run on the pool and may use shareable services.
+pub fn supervise<T: std.Storable + std.Shareable, S: std.Storable + std.Portable>(
+    host: moon_lander.hosting.Host<T>, settings: Options,
+    prepare: () -> Result<S, moon_lander.hosting.HostError> from {},
+    observe: (mut moon_lander.hosting.Run<S>, moon_lander.hosting.Event) -> () from {},
+    hook: (mut moon_lander.hosting.Run<S>, T, moon_lander.hosting.Phase) -> Result<(), moon_lander.hosting.HostError> from {},
+    command: (mut S) -> Result<moon_lander.tasks.WorkExit, moon_lander.hosting.HostError> from {},
+) -> Report<S> needs { std.tasks.Tasks, std.sys.Signals, moon_lander.tasks.Worker } fails { std.sys.IoError } {
+    let watcher = std.sys.Signals.open([.Int, .Term])?
+    let stop = std.tasks.CancelSource.new()
+    defer stop.close()
+    let done = std.sync.Latch.new(1)
+    let errors: Vec<std.sys.IoError> = []
+    let received: Option<std.sys.Signal> = .None
+    let outcome = scope {
+        let job = fork {
+            defer done.count_down()
+            moon_lander.tasks.supervise_until<T, S>(host, settings.workers.to_u64(), settings.shutdown_timeout, stop,
+                prepare, observe, hook, command,
+            ) catch {
+                moon_lander.tasks.InvalidWorkerCount { .. } => .{
+                    services: .None, reason: .StartFailed, code: 2,
+                    failures: [.{ stage: .Prepare, error: .Configuration("Expected 1 to 64 workers") }],
+                },
+            }
+        }
+        received = watch(watcher, stop, done, mut errors)
+        job.join_ok()
+    }
+    watcher.close() catch { error => errors.push(error) }
+    Report { host: outcome, signal: received, errors }
+}

@@ -1,0 +1,31 @@
+namespace moon_lander.hosting
+
+/// Log the classification and location. Application error text may contain
+/// values the application has not selected for logging.
+pub fn Failure.log(
+    failure: Failure, logger: moon_lander.logging.Logger,
+    sink: (moon_lander.logging.Event) -> () from { sink } fails E,
+) fails E {
+    let kind: std.json.Value = match failure.error {
+        .Usage(_) => .Str { value: "usage" },
+        .Configuration(_) => .Str { value: "configuration" },
+        .Application(_) => .Str { value: "application" },
+    }
+    match failure.stage {
+        .Hook { service, phase } => {
+            let name = match phase {
+                .Starting => "starting", .Start => "start", .Started => "started",
+                .Stopping => "stopping", .Stop => "stop", .Stopped => "stopped",
+            }
+            logger.write(.Error, "Host {Stage} {Service} {Phase} failed ({Kind})",
+                [.Str { value: "hook" }, .Str { value: service.clone() }, .Str { value: name }, kind], sink)?
+        },
+        .Worker(index) => logger.write(.Error, "Host {Stage} {Worker} failed ({Kind})",
+            [.Str { value: "worker" }, std.json.Value.from_u64(index), kind], sink)?,
+        .Prepare | .Command | .Shutdown => {
+            let stage = if failure.stage is .Prepare { "prepare" }
+                else if failure.stage is .Command { "command" } else { "shutdown" }
+            logger.write(.Error, "Host {Stage} failed ({Kind})", [.Str { value: stage }, kind], sink)?
+        },
+    }
+}

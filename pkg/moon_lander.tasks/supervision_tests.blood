@@ -232,3 +232,25 @@ test "supervision keeps the worker stop code and collects a late command error o
         }
     }
 }
+
+test "a stop during Start preserves eligibility and skips later services and work" {
+    let host = moon_lander.hosting.Host.new<u64>()
+    host.add("a", 1, [.Start, .Stop])?
+    host.add("b", 2, [.Start, .Stop])?
+    let grace = moon_lander.configuration.TimeLimit.parse("2s")?
+    let stop = std.tasks.CancelSource.new()
+    defer stop.close()
+    provide { std.tasks.PoolTasks, Retire } {
+        let outcome = supervise_until<u64, str>(host, 1, grace, stop,
+            { => .Ok("") },
+            { state, event => if event == .Started { state.services.push("ready") } },
+            { state, id, phase =>
+                state.services.push("$id")
+                if phase == .Start { stop.cancel() }
+                .Ok(())
+            },
+            { _ => .Err(.Application("unexpected command")) })?
+        assert outcome.reason == .Requested && outcome.code == 0
+        assert outcome.services == .Some("11")
+    }
+}

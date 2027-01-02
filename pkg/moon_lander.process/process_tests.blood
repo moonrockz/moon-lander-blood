@@ -1,0 +1,168 @@
+namespace moon_lander.process
+
+priv shareable service Gate {
+    fn ready()
+    fn reached() -> bool
+    fn sent()
+    fn delivered() -> bool
+}
+
+priv layer Switches: Gate {
+    let active: std.sync.Latch = std.sync.Latch.new(1)
+    let raised: std.sync.Latch = std.sync.Latch.new(1)
+    fn ready() { active.count_down() }
+    fn reached() -> bool { active.try_wait() }
+    fn sent() { raised.count_down() }
+    fn delivered() -> bool { raised.wait_timeout(std.time.seconds(2)) }
+}
+
+@derive(Copy, Eq)
+priv enum Script { Interrupt, Late, Broken }
+
+// Only the watcher thread touches Signals. The host opens the gate at
+// command entry or during a Stop hook, independent of scheduler timing.
+priv layer Inject(script: Script): std.sys.Signals needs { std.sys.Signals, std.sys.Signals.TestControl, Gate } {
+    fn open(signals: Vec<std.sys.Signal>) -> std.sys.SignalWatcher fails { std.sys.IoError } {
+        std.sys.Signals.open(signals)?
+    }
+    fn try_recv(w: std.sys.SignalWatcher) -> Option<std.sys.Signal> fails { std.sys.IoError } {
+        std.sys.Signals.try_recv(w)?
+    }
+    fn wait(w: std.sys.SignalWatcher, timeout_ns: Option<u64>) -> Option<std.sys.Signal> fails { std.sys.IoError } {
+        if Gate.reached() {
+            if script == .Broken { fail std.sys.io(.Invalid, "read") }
+            if script == .Late { std.sys.Signals.Test.inject(.Term) }
+            std.sys.Signals.Test.inject(.Int)
+            Gate.sent()
+        }
+        std.sys.Signals.wait(w, timeout_ns)?
+    }
+    fn poll_fd(w: view std.sys.SignalWatcher) -> Option<std.os.BorrowedFd> { .None }
+    fn close(move w: std.sys.SignalWatcher) fails { std.sys.IoError } {
+        w.close()?
+        if script == .Broken { fail std.sys.io(.Invalid, "close") }
+    }
+}
+
+priv layer Idle: moon_lander.tasks.Worker needs { std.tasks.Tasks } {
+    fn run(index: u64) -> Result<moon_lander.tasks.WorkExit, moon_lander.hosting.HostError> { wait_for_stop() }
+}
+
+priv fn wait_for_stop() -> Result<moon_lander.tasks.WorkExit, moon_lander.hosting.HostError> needs { std.tasks.Tasks } {
+    std.tasks.sleep(std.time.seconds(5)) catch {
+        std.tasks.Cancelled {} => return .Ok(.Done),
+    }
+    .Err(.Application("missing cancellation"))
+}
+
+priv fn exercise(late: bool, broken: bool) -> Report<Vec<moon_lander.logging.Event>>
+    needs { std.tasks.Tasks, std.sys.Signals, moon_lander.tasks.Worker, Gate }
+    fails { moon_lander.hosting.RegistrationError, moon_lander.configuration.TimeLimitError, std.sys.IoError } {
+    let host = moon_lander.hosting.Host.new<()>()
+    host.add("queue", (), [.Stop])?
+    let settings = Options { shutdown_timeout: moon_lander.configuration.TimeLimit.parse("2s")? }
+    supervise<(), Vec<moon_lander.logging.Event>>(host, settings,
+        { => .Ok([]) },
+        { session, event => event.log(.{ category: "service" }) { item => session.services.push(item.clone()) } },
+        { _, _, _ =>
+            if late {
+                Gate.ready()
+                if !Gate.delivered() { return .Err(.Application("no signal")) }
+            }
+            if broken { return .Err(.Application("sensitive details")) }
+            .Ok(())
+        },
+        { _ =>
+            if late { return .Err(.Application("command failed")) }
+            Gate.ready()
+            wait_for_stop()
+        },
+    )?
+}
+
+@timeout(ms: 8000)
+test "@case.process.interrupt Interrupt requests a stop and returns 130" {
+    provide { std.tasks.PoolTasks, Idle, Switches, std.sys.Signals.Test, Inject(.Interrupt) } {
+        let report = exercise(false, false)?
+        assert report.signal == .Some(.Int) && report.code() == 130
+        assert report.host.reason == .Requested && report.host.code == 0
+        assert report.errors.is_empty() && std.sys.Signals.Test.open_count() == 0
+    }
+}
+
+@timeout(ms: 8000)
+test "@case.process.terminate Termination during shutdown preserves the earlier failure" {
+    provide { std.tasks.PoolTasks, Idle, Switches, std.sys.Signals.Test, Inject(.Late) } {
+        let report = exercise(true, false)?
+        assert report.signal == .Some(.Term) && report.code() == 143
+        assert report.host.reason == .Failed && report.host.code == 1
+        assert report.host.failures.len() == 1 && report.host.failures[0].stage == .Command
+        assert report.errors.is_empty() && std.sys.Signals.Test.open_count() == 0
+    }
+}
+
+test "@case.process.settings A shutdown budget override is validated before admission" {
+    let defaults = moon_lander.configuration.Options { app: "demo", defaults: "host.shutdown_timeout='2s'" }
+    let base = moon_lander.configuration.resolve(defaults, .None, [])?
+    let config = options(base, "host")?
+    assert config.workers == 1 && config.shutdown_timeout.milliseconds() == 2000
+    let name = "DEMO_HOST__SHUTDOWN_TIMEOUT"
+    let overridden = moon_lander.configuration.resolve(defaults, .None, [(name.clone(), "250ms")])?
+    assert options(overridden, "host")?.shutdown_timeout.milliseconds() == 250
+    let invalid = moon_lander.configuration.resolve(defaults, .None, [(name.clone(), "0s")])?
+    let .Err(error) = try options(invalid, "host") else { assert false; return }
+    assert error.message().contains(name)
+    for count in ["0", "65"] {
+        let bad = moon_lander.configuration.resolve(defaults, .None, [("DEMO_HOST__WORKERS", count.clone())])?
+        let .Err(problem) = try options(bad, "host") else { assert false; return }
+        assert problem.message().contains("DEMO_HOST__WORKERS")
+    }
+}
+
+@timeout(ms: 8000)
+test "@case.process.logging Structured logs retain shutdown details" {
+    provide { std.tasks.PoolTasks, Idle, Switches, std.sys.Signals.Test, Inject(.Interrupt) } {
+        let report = exercise(false, true)?
+        let .Some(events) = report.host.services else { assert false; return }
+        assert events.len() == 3
+        assert events[1].property("Phase") == .Some(.Str { value: "stopping" })
+        let records: Vec<moon_lander.logging.Event> = []
+        report.log(.{ category: "service" }) { item => records.push(item.clone()) }
+        assert records.len() == 2 && records[0].level == .Error
+        assert records[0].property("Stage") == .Some(.Str { value: "hook" })
+        assert records[0].property("Service") == .Some(.Str { value: "queue" })
+        assert records[0].property("Phase") == .Some(.Str { value: "stop" })
+        assert !records[0].message.contains("sensitive")
+        assert records[1].property("Reason") == .Some(.Str { value: "requested" })
+        assert records[1].property("Signal") == .Some(.Str { value: "SIGINT" })
+        assert records[1].property("ExitCode") == .Some(std.json.Value.from_u64(130))
+        assert report.host.code == 1 && report.code() == 130
+    }
+}
+
+test "a normal run and failed preparation both release the signal watcher" {
+    provide { std.tasks.PoolTasks, Idle, std.sys.Signals.Test } {
+        let host = moon_lander.hosting.Host.new<()>()
+        let settings = Options { shutdown_timeout: moon_lander.configuration.TimeLimit.parse("2s")? }
+        for invalid in [false, true] {
+            let report = supervise<(), ()>(host, settings,
+                { => if invalid { .Err(.Configuration("bad config")) } else { .Ok(()) } },
+                { _, _ => () }, { _, _, _ => .Ok(()) }, { _ => .Ok(.Stop(.Some(7))) })?
+            let code: u8 = if invalid { 2 } else { 7 }
+            assert report.code() == code && report.signal is .None
+            assert report.errors.is_empty() && std.sys.Signals.Test.open_count() == 0
+        }
+    }
+}
+
+@timeout(ms: 8000)
+test "a failed watcher stops active work, closes and preserves both errors" {
+    provide { std.tasks.PoolTasks, Idle, Switches, std.sys.Signals.Test, Inject(.Broken) } {
+        let report = exercise(false, false)?
+        assert report.signal is .None && report.code() == 1
+        assert report.host.reason == .Requested && report.host.failures.is_empty()
+        assert report.errors.len() == 2
+        assert report.errors[0].path == "read" && report.errors[1].path == "close"
+        assert std.sys.Signals.Test.open_count() == 0
+    }
+}
