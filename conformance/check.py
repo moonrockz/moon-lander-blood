@@ -13,6 +13,7 @@ MESSAGING = {
 }
 COMPLETE = {
     "@case.host.": "hosting",
+    "@case.services.": "services",
     "@case.config.": "configuration",
     "@case.layers.": "configuration",
     "@case.binding.": "configuration",
@@ -51,6 +52,7 @@ def expected_tests(suite):
         if not tags:
             sys.exit(f"Missing {prefix} scenarios in the suite kit")
         supported.update(dict.fromkeys(tags, capability))
+    supported["@case.services.workers"] = "tasks"
     if required != supported.keys():
         sys.exit(f"Suite coverage mismatch. Missing {required - supported.keys()}, "
                  f"unexpected {supported.keys() - required}")

@@ -86,7 +86,7 @@ def check_reference(pages):
 def main():
     pages = {urljoin(BASE, file.parent.relative_to(ROOT).as_posix() + "/"): Page(file)
              for file in ROOT.rglob("index.html")}
-    capabilities = ("hosting", "configuration", "mediator", "diagnostics", "logging", "tasks", "actors", "eventing")
+    capabilities = ("hosting", "configuration", "services", "mediator", "diagnostics", "logging", "tasks", "actors", "eventing")
     required = {BASE + route for route in ("", "quickstart/", "coverage/", "api/")}
     required.update(BASE + prefix + name + "/" for name in capabilities for prefix in ("", "api/"))
     assert required <= pages.keys(), f"Missing pages {required - pages.keys()}"

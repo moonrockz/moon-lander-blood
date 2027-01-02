@@ -1,0 +1,16 @@
+namespace quickstart
+
+priv service Prefix { fn read() -> str }
+priv layer Prefix.Test: Prefix { fn read() -> str { "test" } }
+
+priv fn label() -> Result<str, moon_lander.services.Failure<str>> needs { Prefix } {
+    moon_lander.services.scoped<str, str, str>(
+        { => .Ok(Prefix.read()) },
+        { prefix => .Ok("${prefix}-1") },
+        { move _ => .Ok(()) },
+    )
+}
+
+test "choose a provider for one operation" {
+    provide { Prefix.Test } { assert label() == .Ok("test-1") }
+}

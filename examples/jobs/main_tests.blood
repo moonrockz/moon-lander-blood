@@ -1,0 +1,34 @@
+namespace jobs
+
+priv layer Ledger.Fixed: Ledger {
+    fn post(amount: u64) {}
+    fn total() -> u64 { 42 }
+}
+
+test "the application owns the shared ledger" {
+    provide { std.tasks.PoolTasks } {
+        provide { Ledger.Live } { assert run() == .Ok(6) }
+        provide { Ledger.Live } { assert run() == .Ok(6) }
+        provide { Ledger.Fixed } { assert run() == .Ok(42) }
+    }
+}
+
+test "the host sees all worker releases before stopping the ledger" {
+    provide { std.tasks.PoolTasks, Ledger.Live } {
+        let host = moon_lander.hosting.Host.new<()>()
+        host.add("ledger", (), [.Start, .Stop])?
+        let outcome = host.run<(), Vec<u64>>(
+            { => .Ok([]) },
+            { _, _ => () },
+            { session, _, _ => session.services.push(Ledger.total()); .Ok(()) },
+            { _ =>
+                match run() {
+                    .Ok(_) => .Ok(()),
+                    .Err(error) => .Err(.Application(error)),
+                }
+            },
+        )
+        assert outcome.code == 0
+        assert outcome.services == .Some([0u64, 6u64])
+    }
+}

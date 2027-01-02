@@ -9,6 +9,12 @@ priv struct Topic {
 
 priv fn topics(page: Page) -> Vec<Topic> {
     match page {
+        .Services => [
+            Topic { title: "Own a dependency", entries: [
+                ("scoped", "Acquire once, lend the value to the body and consume it in release. Nest scopes so dependent resources release first."),
+                ("Failure", "Acquire skips the body and release. Body and Release identify a single failure. Both retains the body and release errors together."),
+            ] },
+        ],
         .Hosting => [
             Topic { title: "Build a service plan", entries: [
                 ("Host", "A reusable plan. T identifies the kind of service to pass to each hook. Use () for a single implementation or an enum for several."),
@@ -167,6 +173,11 @@ priv fn topics(page: Page) -> Vec<Topic> {
             ] },
         ],
         .Tasks => [
+            Topic { title: "Run workers with private dependencies", entries: [
+                ("run_workers", "Supply acquire, body and release for each zero-based index. All workers join before return. Only shareable services may cross into tasks."),
+                ("WorkerOutcome", "Skipped means cancellation was observed before acquisition. Finished holds the result of the worker scope, including any cleanup error."),
+                ("InvalidWorkerCount", "Counts outside 1 through 64 fail before acquisition. The error retains the rejected count."),
+            ] },
             Topic { title: "Bound a request", entries: [
                 ("send", "Supply the context, request, mediator layers and an optional handler time limit. A timely handler returns its Result. Rejection, deadline expiry and caller cancellation escape as distinct Blood failures. Only successful replies reach after hooks."),
                 ("TimedOut", "The request exceeded its budget. Inspect limit for the original TimeLimit. The worker has joined before this failure escapes."),

@@ -1,0 +1,37 @@
+namespace moon_lander.services
+
+@derive(Copy, Eq)
+pub enum Failure<E> {
+    Acquire(E)
+    Body(E)
+    Release(E)
+    Both { body: E, release: E }
+}
+
+/// Own one dependency for the duration of body. Nest calls for dependent
+/// resources. The innermost owner releases first, including on a failed body.
+pub fn scoped<S: ?Discard + std.Storable, A: std.Storable, E: std.Storable>(
+    acquire: () -> Result<S, E> from {},
+    body: (mut S) -> Result<A, E> from {},
+    release: (move S) -> Result<(), E> from {},
+) -> Result<A, Failure<E>> {
+    let service = match move acquire() {
+        .Ok(value) => value,
+        .Err(error) => return .Err(.Acquire(error)),
+    }
+    let cleanup: Result<(), E> = .Ok(())
+    let result = {
+        defer { cleanup = release(move service) }
+        body(mut service)
+    }
+    match move cleanup {
+        .Ok => match move result {
+            .Ok(value) => .Ok(value),
+            .Err(error) => .Err(.Body(error)),
+        },
+        .Err(problem) => match move result {
+            .Ok => .Err(.Release(problem)),
+            .Err(error) => .Err(.Both { body: error, release: problem }),
+        },
+    }
+}

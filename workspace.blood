@@ -1,4 +1,4 @@
 Workspace {
-    members: ["pkg/moon_lander", "pkg/moon_lander.tasks", "pkg/moon_lander.actors", "examples/layers", "examples/receipts", "examples/workers", "examples/builds", "examples/impact", "examples/hello", "examples/quickstart"]
+    members: ["pkg/moon_lander", "pkg/moon_lander.tasks", "pkg/moon_lander.actors", "examples/layers", "examples/receipts", "examples/workers", "examples/jobs", "examples/builds", "examples/impact", "examples/hello", "examples/quickstart"]
     toolchain: "0.0.30"
 }

@@ -1,4 +1,4 @@
-# Moon-Lander 0.11.0 coverage on Blood 0.0.30
+# Moon-Lander 0.12.0 coverage on Blood 0.0.30
 
 ## Verify the binding
 
@@ -25,6 +25,8 @@ Gherkin steps or establish parity with another language.
 | Test file | Suite cases |
 | --- | --- |
 | [Hosting](../pkg/moon_lander/hosting/hosting_tests.blood) | All eight `@case.host.*` examples in `hosting.feature` |
+| [Service lifetimes](../pkg/moon_lander/services/scope_tests.blood) | `@case.services.scopes`, `@case.services.partial`, `@case.services.cleanup` and `@case.services.substitute` in `services.feature` |
+| [Worker dependencies](../pkg/moon_lander.tasks/workers_tests.blood) | `@case.services.workers` in `services.feature` |
 | [Ordered layers](../pkg/moon_lander/configuration/layers_tests.blood) | All six `@case.layers.*` examples in `layers.feature` |
 | [Configuration](../pkg/moon_lander/configuration/configuration_tests.blood) | All nine `@case.config.*` examples in `configuration.feature` |
 | [Typed binding](../pkg/moon_lander/configuration/binding_tests.blood) | All nine `@case.binding.*` examples in `binding.feature` |
@@ -70,13 +72,27 @@ progress. The schedule case checks the exact sequence without relying on
 wall-clock timing. Separate tests cover cancellation, client failure,
 stopped mailboxes, missing replies and fresh addresses across runs.
 
-All 64 required cases in the pinned suite pass. The shipment test checks
+All 69 required cases in the pinned suite pass. The shipment test checks
 the checkpoint after the wake and again when the host reports it has stopped.
 Additional [replay tests](../pkg/moon_lander/eventing/replay_tests.blood)
 cover non-contiguous positions, restart after a failed save, malformed
 records, terminal failures and a failed drain during shutdown.
 The [receipts app](../examples/receipts) demonstrates duplicate detection,
 bounded retries and cancellation using in-memory state.
+
+### Blood concurrency evidence
+
+Native CI runs the full test set with `BLOOD_THREADS=1` and `BLOOD_THREADS=4`.
+At widths above one, two workers rendezvous at a latch and the test checks
+that their native thread IDs differ. Width one limits scheduler parallelism.
+It makes no guarantee about OS thread affinity. Separate tests exercise
+pre-cancelled admission, interruption during work, cleanup with a cancellation
+checkpoint and independent failures in index order.
+
+The [jobs consumer](../examples/jobs) installs both packages from Git in CI.
+Its tests check layer substitution, fresh application state and the ledger
+visible to the host during shutdown. Its release executable checks the same
+total at both scheduler widths.
 
 ## Gaps
 
@@ -86,6 +102,9 @@ underscores, hyphens and dots thereafter. It rejects trailing dots, reserved
 device names and names over 128 bytes. Unicode service names, process
 signals, task supervision and shutdown deadlines remain outside this driver.
 The application supplies argument parsing and preparation.
+Worker scopes are bounded batches. An admitted worker that ignores cancellation
+can delay return indefinitely. Shared state needs a shareable provider and
+synchronization where appropriate.
 
 Configuration supports inline defaults, a primary TOML file, adjacent
 deployment and profile TOML files and prefixed environment variables.
@@ -131,5 +150,5 @@ only. RDF and graph traversal belong to the consuming product.
 ## Follow-up work
 
 1. Exercise a real Mission Control adapter in its own repository.
-2. Qualify runtime-specific hosting capabilities against further suite examples.
+2. Qualify supervised workers, stop propagation and bounded shutdown against further suite examples.
 3. Exercise recovery against a durable checkpoint store across process restarts.
