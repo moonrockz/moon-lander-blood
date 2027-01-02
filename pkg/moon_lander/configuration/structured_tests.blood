@@ -58,3 +58,39 @@ test "command paths reject empty segments and reserved keys" {
         assert (try Layer.argument(path, .Integer(1))) is .Err
     }
 }
+
+@derive(Copy, moon_lander.configuration.Bind)
+priv struct Defaults { priv database: Database = .{ port: 80 } }
+
+test "nested defaults reject scalar ancestors in direct and strict binding" {
+    let schema = moon_lander.options.Schema<Defaults> { section: "app", unknown: .Reject }
+    let scalar = settings("app=false")?
+    let .Err(error) = try scalar.bind<Defaults>("app") else { assert false; return }
+    assert error.message() == "Expected a section at app.database from check.toml"
+    let .Err(errors) = schema.bind(scalar) else { assert false; return }
+    assert errors.len() == 1 && errors[0].message() == error.message()
+    let parent = settings("", [("CHECK_ROOT", "false")])?
+    let .Err(failure) = try parent.bind<Defaults>("root.app") else { assert false; return }
+    assert failure.message() == "Expected a section at root.app.database from CHECK_ROOT"
+}
+
+test "nested defaults distinguish absent sections from empty and populated tables" {
+    assert settings("")?.bind<Defaults>("app")?.database.port == 80
+    assert settings("[app]")?.bind<Defaults>("app")?.database.port == 80
+    assert settings("app.database.port=81")?.bind<Defaults>("app")?.database.port == 81
+    let empty = settings("[app.database]")?
+    assert (try empty.bind<Defaults>("app")) is .Err(.Missing("app.database.port"))
+    let invalid = settings("app.database=false")?
+    assert (try invalid.bind<Defaults>("app")) is .Err(.Decode { path: "app.database", .. })
+}
+
+@derive(Copy, moon_lander.configuration.Bind)
+priv struct WithSibling { priv enabled: bool, priv database: Database = .{ port: 80 } }
+
+test "nested defaults report scalar ancestors alongside sibling failures" {
+    let scalar = settings("app=false")?
+    let .Err(errors) = scalar.checked<WithSibling>("app", .Reject) else { assert false; return }
+    assert errors.len() == 2
+    assert errors[0].message() == "Expected a section at app.enabled from check.toml"
+    assert errors[1].message() == "Expected a section at app.database from check.toml"
+}

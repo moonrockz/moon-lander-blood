@@ -27,11 +27,10 @@ pub fn audit_nested<T: Bind>(
     snapshot: Snapshot, section: str, field: str, required: bool, mut audit: Audit,
 ) {
     let path = field_path(section, field)
-    if snapshot.lookup(path) is .Some(setting) {
-        audit.errors.push(.Decode { path, reason: "Expected a section", sources: [setting.source.clone()] })
-        return
+    let present = section_present(snapshot.root, path.split("."), path) catch {
+        error => { audit.errors.push(error.clone()); return },
     }
-    if required || snapshot.keys(path.split(".")) is .Some { T.audit_section(snapshot, path, mut audit) }
+    if required || present { T.audit_section(snapshot, path, mut audit) }
 }
 
 pub fn audit_keys(snapshot: Snapshot, section: str, names: str, mut audit: Audit) {

@@ -39,16 +39,27 @@ pub fn optional_field<T: Decode>(snapshot: Snapshot, section: str, field: str) -
     read_field<T>(snapshot, field_path(section, field))?
 }
 
+/// Only an absent path can retain a default. A leaf anywhere along it blocks binding.
+priv fn section_present(node: Branch, parts: [str], path: str) -> bool fails { BindingError } {
+    if node.leaf is .Some(setting) {
+        fail .Decode { path: path.clone(), reason: "Expected a section", sources: [setting.source.clone()] }
+    }
+    if parts.is_empty() { return true }
+    for child in node.children {
+        if child.key == parts[0] { return section_present(child, parts[1..], path)? }
+    }
+    false
+}
+
 pub fn nested_field<T: Bind>(snapshot: Snapshot, section: str, field: str) -> T fails { BindingError } {
     let path = field_path(section, field)
-    if snapshot.lookup(path) is .Some(setting) {
-        fail .Decode { path, reason: "Expected a section", sources: [setting.source.clone()] }
-    }
+    let _ = section_present(snapshot.root, path.split("."), path)?
     T.from_section(snapshot, path)?
 }
 
 pub fn override_nested<T: Bind>(mut slot: T, snapshot: Snapshot, section: str, field: str) fails { BindingError } {
-    if snapshot.value_at(field_path(section, field).split(".")) is .Some {
-        slot = nested_field<T>(snapshot, section, field)?
+    let path = field_path(section, field)
+    if section_present(snapshot.root, path.split("."), path)? {
+        slot = T.from_section(snapshot, path)?
     }
 }
