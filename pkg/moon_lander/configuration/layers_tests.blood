@@ -22,6 +22,11 @@ test "@case.layers.order Later layers override individual settings in caller ord
     assert setting.source == .File("project.yaml")
     let .Array(items) = setting.value else { assert false; return }
     assert items.len() == 1 && items[0] is .Text("three")
+
+    let project_last = merge("app", [
+        layers[0].clone(), layers[2].clone(), layers[3].clone(), layers[1].clone(),
+    ])?
+    check_text(project_last, "mode", "fast", .File("project.yaml"))
 }
 
 test "@case.layers.keys An extension can enumerate literal keys and trace leaves" {
