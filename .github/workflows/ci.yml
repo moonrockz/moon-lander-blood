@@ -65,7 +65,14 @@ jobs:
           blood --frozen check
           blood --frozen lint
 
-      - name: Run native tests
+      - name: Run native tests at scheduler width 1
+        env:
+          BLOOD_THREADS: "1"
+        run: blood test --engine native
+
+      - name: Run native tests at scheduler width 4
+        env:
+          BLOOD_THREADS: "4"
         run: blood test --engine native
 
       - name: Run release tests
@@ -97,7 +104,7 @@ jobs:
           repo="$(git rev-parse --show-toplevel)"
           rev="$(git rev-parse HEAD)"
           consumer="$(mktemp -d)"
-          cp examples/quickstart/{hosting,configuration,mediator,diagnostics,logging,eventing}.blood "$consumer/"
+          cp examples/quickstart/{hosting,services,configuration,mediator,diagnostics,logging,eventing}.blood "$consumer/"
           cd "$consumer"
           printf '%s\n' 'Package { name: "quickstart", caps: [] }' > package.blood
           blood pkg add "file://$repo" --rev "$rev" --path pkg/moon_lander
@@ -125,19 +132,25 @@ jobs:
           "$RUNNER_TEMP/builds" | LC_ALL=C sort > actual.txt
           printf '%s\n' 'Audit: lander completed' 'Built lander' 'tests_passed 42' | diff -u - actual.txt
 
-      - name: Check a standalone consumer without host grants
+      - name: Check a standalone worker service consumer
         shell: bash
         run: |
           repo="$(git rev-parse --show-toplevel)"
           rev="$(git rev-parse HEAD)"
           consumer="$(mktemp -d)"
-          cp examples/quickstart/{hosting,configuration,mediator,diagnostics,logging,eventing}.blood "$consumer/"
+          cp examples/jobs/{main,main_tests}.blood "$consumer/"
           cd "$consumer"
-          printf '%s\n' 'Package { name: "quickstart", caps: [] }' > package.blood
+          printf '%s\n' 'Package { name: "jobs", caps: [.Scheduler, .Stdio] }' > package.blood
+          # Allow the fetched tasks package to resolve its sibling from this local Git checkout.
+          export BLOOD_PKG_ALLOW_LOCAL=1
           blood pkg add "file://$repo" --rev "$rev" --path pkg/moon_lander
+          blood pkg add "file://$repo" --rev "$rev" --path pkg/moon_lander.tasks --caps Scheduler
           blood --frozen check
-          blood --frozen lint --dead
           blood --frozen test --engine native
+          blood --frozen build jobs.main --release -o "$RUNNER_TEMP/jobs"
+          for width in 1 4; do
+            BLOOD_THREADS="$width" "$RUNNER_TEMP/jobs" | grep -Fx "6 units, scheduler width $width"
+          done
 
       - name: Check a standalone actor consumer
         shell: bash

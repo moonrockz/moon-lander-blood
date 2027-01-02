@@ -1,0 +1,10 @@
+Package {
+    name: "jobs"
+    version: "0.12.0"
+    entry: "jobs.main"
+    caps: [.Scheduler, .Stdio]
+    deps: [
+        Dep { name: "moon_lander" }
+        Dep { name: "moon_lander.tasks", caps: [.Scheduler] }
+    ]
+}

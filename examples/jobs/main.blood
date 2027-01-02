@@ -1,0 +1,57 @@
+namespace jobs
+
+// Each run provides one ledger. A worker owns its batch across two jobs.
+pub shareable service Ledger {
+    fn post(units: u64)
+    fn total() -> u64
+}
+
+priv fn close(move total: std.sync.Mutex<u64>) { let _ = total.into_inner() }
+
+pub layer Ledger.Live: Ledger {
+    let units: std.sync.Mutex<u64> = std.sync.Mutex.new(0u64)
+    defer close(move units)
+    fn post(amount: u64) { units.with { value => value = value + amount } }
+    fn total() -> u64 { units.with { value => value } }
+}
+
+priv linear struct Batch { priv units: u64 = 0 }
+
+priv fn process(mut batch: Batch, amount: u64) {
+    batch.units = batch.units + amount
+}
+
+priv fn run() -> Result<u64, str> needs { std.tasks.Tasks, Ledger } {
+    let outcomes = moon_lander.tasks.run_workers<Batch, u64, str>(
+        2,
+        { _ => .Ok(Batch {}) },
+        { batch, index =>
+            process(mut batch, index + 1)
+            process(mut batch, index + 1)
+            .Ok(batch.units)
+        },
+        { move batch, _ => let Batch { units } = move batch; Ledger.post(units); .Ok(()) },
+    ) catch { moon_lander.tasks.InvalidWorkerCount { .. } => return .Err("Invalid worker count") }
+    for outcome in outcomes {
+        match outcome {
+            .Skipped => return .Err("Cancelled"),
+            .Finished(.Err(_)) => return .Err("Batch failed"),
+            .Finished(.Ok(_)) => (),
+        }
+    }
+    .Ok(Ledger.total())
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    provide { std.tasks.PoolTasks, Ledger.Live } {
+        match run() {
+            .Ok(total) => {
+                std.sys.Stdio.write_out("${total} units, scheduler width ${std.tasks.Tasks.width()}\n") catch {
+                    _ => { std.sys.Stdio.eprintln("Could not write total"); return 1 },
+                }
+                0
+            },
+            .Err(message) => { std.sys.Stdio.eprintln(message); 1 },
+        }
+    }
+}
