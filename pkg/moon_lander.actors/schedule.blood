@@ -39,3 +39,24 @@ pub fn Schedule.wait_next(mut plan: Schedule) -> Option<u64>
     plan = cursor
     .Some(delay)
 }
+
+/// Attempt one runs immediately. Only retry operations safe to repeat.
+/// Each retry consumes one delay from a private copy of the schedule.
+pub fn retry<A: std.Storable, E: std.Storable>(
+    policy: Schedule, operation: (u64) -> Result<A, E> from {}, retryable: (E) -> bool from {},
+) -> Result<A, E> needs { std.tasks.Tasks } fails { std.tasks.Cancelled } {
+    let cursor = policy
+    let attempt = 1u64
+    loop {
+        if std.tasks.scope_cancelled() { fail std.tasks.Cancelled {} }
+        let result = operation(attempt)
+        if std.tasks.scope_cancelled() { fail std.tasks.Cancelled {} }
+        match move result {
+            .Ok(value) => return .Ok(value),
+            .Err(error) => {
+                if !retryable(error) || cursor.wait_next()? is .None { return .Err(error) }
+                attempt = attempt + 1
+            },
+        }
+    }
+}

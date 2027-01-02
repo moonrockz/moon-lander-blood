@@ -1,0 +1,328 @@
+namespace moon_lander.actors
+
+@timeout(ms: 8000)
+test "@case.resilience.full A full mailbox refuses an immediate send" {
+    let entered = std.sync.Latch.new(1)
+    let release = std.sync.Latch.new(1)
+    let limit = moon_lander.configuration.TimeLimit.parse("30ms")?
+    provide { std.tasks.PoolTasks } {
+        let system = System.new()
+        defer system.close()
+        let passed = system.run_with<u64, u64, u64, bool>([0], .{ capacity: .Some(1) }, { state, move n =>
+            if n == 0 {
+                entered.count_down()
+                if !release.wait_timeout(std.time.seconds(4)) { return .Stop }
+            }
+            state = state + n
+            .Reply(state)
+        }, { _ => () }) { pool => try {
+            let actor = pool.next()
+            actor.send(0)?
+            let active = entered.wait_timeout(std.time.seconds(2))
+            actor.try_send(3)?
+            let full = try actor.try_send(7)
+            let late = try actor.ask_within(9, limit)
+            release.count_down()
+            let value = actor.ask(0)?
+            active && full is .Err(.Full) && late == .Err(.TimedOut(limit)) && value == 3
+        } }?
+        assert passed
+    }
+}
+
+@timeout(ms: 8000)
+test "@case.resilience.deadline An accepted ask can finish after its caller times out" {
+    let entered = std.sync.Latch.new(1)
+    let release = std.sync.Latch.new(1)
+    let limit = moon_lander.configuration.TimeLimit.parse("50ms")?
+    let longer = moon_lander.configuration.TimeLimit.parse("2s")?
+    provide { std.tasks.PoolTasks } {
+        let system = System.new()
+        defer system.close()
+        let passed = system.run<u64, u64, u64, bool>([0], { state, move n =>
+            if n == 4 {
+                entered.count_down()
+                if !release.wait_timeout(std.time.seconds(4)) { return .Stop }
+            }
+            state = state + n
+            .Reply(state)
+        }, { _ => () }) { pool => try {
+            let actor = pool.next()
+            let late = try actor.ask_within(4, limit)
+            let active = entered.wait_timeout(std.time.seconds(2))
+            release.count_down()
+            let value = actor.ask_within(1, longer)?
+            active && late == .Err(.TimedOut(limit)) && value == 5
+        } }?
+        assert passed
+    }
+}
+
+@timeout(ms: 8000)
+test "@case.resilience.restart A worker keeps its address and queue across a restart" {
+    let entered = std.sync.Latch.new(1)
+    let release = std.sync.Latch.new(1)
+    let delay = moon_lander.configuration.TimeLimit.parse("1ms")?
+    let plan = Schedule.exponential(delay, delay, 1)?
+    let events = std.sync.Mutex.new<Vec<Event>>([])
+    defer { let _ = events.into_inner() }
+    provide { std.tasks.PoolTasks } {
+        let system = System.new()
+        defer system.close()
+        let passed = system.run_with<u64, Message, u64, bool>([2], .{ restarts: .Some(plan) }, { state, move msg =>
+            if msg is .Halt {
+                entered.count_down()
+                if !release.wait_timeout(std.time.seconds(4)) { return .Stop }
+                return .Restart
+            }
+            counter(mut state, move msg)
+        }, { event => events.with { log => log.push(event) } }) { pool => try {
+            let actor = pool.next()
+            actor.send(.Add(3))?
+            actor.send(.Halt)?
+            let active = entered.wait_timeout(std.time.seconds(2))
+            actor.send(.Add(7))?
+            release.count_down()
+            let value = actor.ask(.Read)?
+            let exhausted = try actor.ask(.Halt)
+            let closed = try actor.try_send(.Read)
+            active && value == 9 && exhausted is .Err(.RestartLimit) && closed is .Err(.Closed)
+        } }?
+        assert passed
+        assert events.with { log => log.clone() } == [
+            Event.Started(1), .Restarted { address: 1, attempt: 1 }, .Ended { address: 1, reason: .RestartLimit },
+        ]
+    }
+}
+
+test "@case.resilience.retry Only transient failures consume retry delays" {
+    let delay = moon_lander.configuration.TimeLimit.parse("1ms")?
+    let plan = Schedule.exponential(delay, delay, 2)?
+    let calls = std.sync.Mutex.new<Vec<u64>>([])
+    defer { let _ = calls.into_inner() }
+    provide { std.tasks.PoolTasks } {
+        let result = retry<u64, str>(plan, { attempt =>
+            calls.with { log => log.push(attempt) }
+            if attempt == 1 { .Err("transient") } else { .Err("permanent") }
+        }, { error => error == "transient" })?
+        assert result == .Err("permanent")
+        assert calls.with { log => log.clone() } == [1, 2]
+    }
+}
+
+@timeout(ms: 8000)
+test "@case.resilience.gather Cancellation joins active branches and skips pending work" {
+    let entered = std.sync.Latch.new(1)
+    let log = std.sync.Mutex.new<Vec<u64>>([])
+    defer { let _ = log.into_inner() }
+    provide { std.tasks.PoolTasks } {
+        scope {
+            let token = std.tasks.scope_token()
+            let cancel = fork {
+                let active = entered.wait_timeout(std.time.seconds(2))
+                token.cancel()
+                active
+            }
+            let stopped = try {
+                let _ = gather_cancellable(3, 1) { i =>
+                    log.with { items => items.push(i) }
+                    defer { log.with { items => items.push(10 + i) } }
+                    entered.count_down()
+                    let _ = token.wait_timeout(4_000_000_000)
+                    i
+                }?
+                false
+            } catch {
+                std.tasks.Cancelled {} => true,
+                InvalidParallelism { value: _ } => false,
+            }
+            let active = cancel.join_ok()
+            assert log.with { items => items.clone() } == [0, 10]
+            assert active && stopped
+        }
+    }
+}
+
+test "zero capacity fails before reserving an address or starting a client" {
+    provide { std.tasks.PoolTasks } {
+        let system = System.new()
+        defer system.close()
+        let invoked = std.sync.Mutex.new(false)
+        defer { let _ = invoked.into_inner() }
+        let invalid = try {
+            system.run_with<u64, Message, u64, ()>([0], .{ capacity: .Some(0) }, counter, { _ => () }) { _ =>
+                invoked.with { flag => flag = true }
+                .Ok(())
+            }?
+            false
+        } catch {
+            StartError.InvalidCapacity => true,
+            _ => ?,
+        }
+        assert invalid && !invoked.with { flag => flag }
+        let first = system.run<u64, Message, u64, u64>([0], counter, { _ => () }) { pool =>
+            .Ok(pool.next().address)
+        }?
+        assert first == 1
+    }
+}
+
+@timeout(ms: 8000)
+test "each worker has its own recovery budget and an ask reports successful recovery" {
+    let limit = moon_lander.configuration.TimeLimit.parse("2s")?
+    let delay = moon_lander.configuration.TimeLimit.parse("1ms")?
+    let plan = Schedule.exponential(delay, delay, 1)?
+    provide { std.tasks.PoolTasks } {
+        let system = System.new()
+        defer system.close()
+        let replies = system.run_with<str, str, str, Vec<str>>(["x", "y"], .{ restarts: .Some(plan) }, { state, move text =>
+            if text == "reset" { return .Restart }
+            state = "$state$text"
+            .Reply(state.clone())
+        }, { _ => () }) { pool => try {
+            let values: Vec<str> = []
+            for _ in 0..2 {
+                let actor = pool.next()
+                let _ = actor.ask_within("a", limit)?
+                if (try actor.ask("reset")) is .Err(.Restarted) {
+                    values.push(actor.ask("b")?)
+                }
+            }
+            values
+        } }?
+        assert replies == ["xb", "yb"]
+    }
+}
+
+@timeout(ms: 8000)
+test "cancelling a blocked sender leaves its message outside the queue" {
+    let entered = std.sync.Latch.new(1)
+    let release = std.sync.Latch.new(1)
+    let limit = moon_lander.configuration.TimeLimit.parse("10s")?
+    provide { std.tasks.PoolTasks } {
+        let system = System.new()
+        defer system.close()
+        let passed = system.run_with<u64, u64, u64, bool>([0], .{ capacity: .Some(1) }, { state, move n =>
+            if n == 1 {
+                entered.count_down()
+                if !release.wait_timeout(std.time.seconds(4)) { return .Stop }
+            }
+            state = state + n
+            .Reply(state)
+        }, { _ => () }) { pool => try {
+            let actor = pool.next()
+            actor.send(1)?
+            let active = entered.wait_timeout(std.time.seconds(2))
+            actor.send(2)?
+            let cancelled = scope {
+                let token = std.tasks.scope_token()
+                let timer = fork { let _ = token.wait_timeout(20_000_000); token.cancel() }
+                let sent = try actor.send(9)
+                timer.join_ok()
+                let ask = try actor.ask_within(5, limit)
+                sent is .Err(.Cancelled) && ask is .Err(.Cancelled)
+            }
+            release.count_down()
+            let value = actor.ask(0)?
+            active && cancelled && value == 3
+        } }?
+        assert passed
+    }
+}
+
+test "retry stops at success or the final failure and preserves the original schedule" {
+    let delay = moon_lander.configuration.TimeLimit.parse("1ms")?
+    let plan = Schedule.exponential(delay, delay, 2)?
+    provide { std.tasks.PoolTasks } {
+        let recovered = retry<str, u64>(plan, { i =>
+            if i == 2 { .Ok("ready") } else { .Err(i) }
+        }, { _ => true })?
+        assert recovered == .Ok("ready")
+        let exhausted = retry<str, u64>(plan, { i => .Err(i) }, { _ => true })?
+        assert exhausted == .Err(3)
+        assert plan.next_ms() == .Some(1)
+    }
+}
+
+@timeout(ms: 5000)
+test "cancellation interrupts a retry delay" {
+    let delay = moon_lander.configuration.TimeLimit.parse("30s")?
+    let plan = Schedule.exponential(delay, delay, 2)?
+    let ready = std.sync.Latch.new(1)
+    let calls = std.sync.Mutex.new(0u64)
+    defer { let _ = calls.into_inner() }
+    provide { std.tasks.PoolTasks } {
+        scope {
+            let token = std.tasks.scope_token()
+            let cancel = fork {
+                let active = ready.wait_timeout(std.time.seconds(2))
+                let _ = token.wait_timeout(10_000_000)
+                token.cancel()
+                active
+            }
+            let result = try retry<(), u64>(plan, { i =>
+                calls.with { n => n = n + 1 }
+                .Err(i)
+            }, { _ => ready.count_down(); true })
+            let active = cancel.join_ok()
+            assert active && result is .Err
+            assert calls.with { n => n } == 1
+        }
+    }
+}
+
+test "cancellable gather orders owned results and validates concurrency" {
+    provide { std.tasks.PoolTasks } {
+        let values = gather_cancellable(5, 3) { i => "item $i" }?
+        assert values == ["item 0", "item 1", "item 2", "item 3", "item 4"]
+        let empty = gather_cancellable(0, 1) { i => i }?
+        assert empty.is_empty()
+        for width in [0u64, 65u64] {
+            let invalid = try {
+                let _ = gather_cancellable(2, width) { i => i }?
+                false
+            } catch {
+                InvalidParallelism { value } => value == width,
+                _ => ?,
+            }
+            assert invalid
+        }
+    }
+}
+
+@timeout(ms: 5000)
+test "parent cancellation interrupts recovery and releases a timed ask" {
+    let entered = std.sync.Latch.new(1)
+    let events = std.sync.Mutex.new<Vec<Event>>([])
+    defer { let _ = events.into_inner() }
+    let delay = moon_lander.configuration.TimeLimit.parse("30s")?
+    let plan = Schedule.exponential(delay, delay, 1)?
+    provide { std.tasks.PoolTasks } {
+        let system = System.new()
+        defer system.close()
+        scope {
+            let token = std.tasks.scope_token()
+            let cancelled = system.run_with<(), (), (), bool>([()], .{ restarts: .Some(plan) }, { _, move _ =>
+                entered.count_down()
+                .Restart
+            }, { event => events.with { log => log.push(event) } }) { pool =>
+                let actor = pool.next()
+                let stopped = scope {
+                    let cancel = fork {
+                        let active = entered.wait_timeout(std.time.seconds(2))
+                        let _ = token.wait_timeout(10_000_000)
+                        token.cancel()
+                        active
+                    }
+                    let result = try actor.ask_within((), delay)
+                    cancel.join_ok() && result is .Err(.Cancelled)
+                }
+                .Ok(stopped)
+            }?
+            assert cancelled
+        }
+        assert events.with { log => log.clone() } == [
+            Event.Started(1), .Ended { address: 1, reason: .Cancelled },
+        ]
+    }
+}

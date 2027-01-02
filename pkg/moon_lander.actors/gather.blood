@@ -11,3 +11,45 @@ pub fn gather<R: std.Portable>(
     if parallelism == 0 || parallelism > 64 { fail InvalidParallelism { value: parallelism } }
     std.tasks.for_n_bounded(count, parallelism, branch)
 }
+
+/// Stop claiming work on cancellation. Join active branches before failing.
+pub fn gather_cancellable<R: std.Portable + std.Storable>(
+    count: u64, parallelism: u64, branch: (u64) -> R from {},
+) -> Vec<R> needs { std.tasks.Tasks } fails { InvalidParallelism, std.tasks.Cancelled } {
+    if parallelism == 0 || parallelism > 64 { fail InvalidParallelism { value: parallelism } }
+    if std.tasks.scope_cancelled() { fail std.tasks.Cancelled {} }
+    let next = std.sync.Mutex.new(0u64)
+    defer { let _ = next.into_inner() }
+    let slots: Vec<Option<R>> = Vec.with_capacity(count)
+    for _ in 0..count { slots.push(.None) }
+    let results = std.sync.Mutex.new(move slots)
+    scope {
+        let jobs: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+        for _ in 0..std.num.min(count, parallelism) {
+            let job = fork {
+                while !std.tasks.scope_cancelled() {
+                    let index = next.with { n =>
+                        let i = n
+                        if n < count { n = n + 1 }
+                        i
+                    }
+                    if index == count || std.tasks.scope_cancelled() { break }
+                    let value = branch(index)
+                    results.with { items => items[index] = .Some(move value) }
+                }
+            }
+            jobs.push_linear(move job)
+        }
+        for job in move jobs { job.join_ok() }
+    }
+    let completed = results.into_inner()
+    if std.tasks.scope_cancelled() { fail std.tasks.Cancelled {} }
+    let ordered: Vec<R> = Vec.with_capacity(count)
+    for slot in move completed {
+        match move slot {
+            .Some(value) => ordered.push(move value),
+            .None => fail std.tasks.Cancelled {},
+        }
+    }
+    ordered
+}
