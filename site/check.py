@@ -90,7 +90,7 @@ def check_reference(pages):
 def main():
     pages = {urljoin(BASE, file.parent.relative_to(ROOT).as_posix() + "/"): Page(file)
              for file in ROOT.rglob("index.html")}
-    capabilities = ("hosting", "configuration", "formats", "options", "process", "services", "mediator", "policy", "diagnostics", "logging", "sinks", "tasks", "actors", "eventing")
+    capabilities = ("hosting", "configuration", "formats", "options", "process", "services", "mediator", "policy", "diagnostics", "logging", "sinks", "tasks", "actors", "eventing", "persistence")
     required = {BASE + route for route in ("", "quickstart/", "coverage/", "api/")}
     required.update(BASE + prefix + name + "/" for name in capabilities for prefix in ("", "api/"))
     assert required <= pages.keys(), f"Missing pages {required - pages.keys()}"
@@ -115,7 +115,7 @@ def main():
                 assert (ROOT / path.removeprefix(BASE)).is_file(), f"Missing {link} on {url}"
     for asset in re.findall(r'url\(([^)]+)\)', (ROOT / "style.css").read_text()):
         assert (ROOT / asset.strip('"\'')).is_file(), f"Missing CSS asset {asset}"
-    applications = {"formats": "settings/main.blood", "options": "settings/hosting_tests.blood", "sinks": "logs/main.blood", "process": "daemon/main.blood", "policy": "gate/main.blood", "tasks": "builds/main.blood", "actors": "workers/main.blood"}
+    applications = {"persistence": "recovery/main.blood", "formats": "settings/main.blood", "options": "settings/hosting_tests.blood", "sinks": "logs/main.blood", "process": "daemon/main.blood", "policy": "gate/main.blood", "tasks": "builds/main.blood", "actors": "workers/main.blood"}
     for name in capabilities:
         example = applications.get(name, f"quickstart/{name}.blood")
         source = HERE.parent / "examples" / example

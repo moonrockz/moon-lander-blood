@@ -1,9 +1,9 @@
 # Moon-Lander for Blood
 
-`moon_lander` 0.17.0 provides an application host, scoped dependencies, typed configuration,
+`moon_lander` 0.18.0 provides an application host, scoped dependencies, typed configuration,
 request dispatch, notification publication, checkpointed event processing,
 diagnostics and structured logging.
-Optional packages add OPA Rego policy gating, process signals, supervised shutdown, deadlines, concurrent delivery, worker scopes, local actors and rolling log files.
+Optional packages add OPA Rego policy gating, process signals, supervised shutdown, deadlines, concurrent delivery, worker scopes, local actors, rolling log files and file-backed event processing.
 The [Moon-Lander Suite](https://github.com/moonrockz/moon-lander-suite)
 owns the hosting model in `kb/hosting.md`, the portable requirements in
 `kb/contracts.md` and the scenarios in `conformance/kit/`.
@@ -25,6 +25,7 @@ Install the core package at `pkg/moon_lander` for hosting, service lifetimes, co
 requests, ordered publication, eventing, diagnostics and logging. Add the optional
 `pkg/moon_lander.tasks` package for supervision, deadlines, cancellation, concurrent publication, worker scopes, options reload and bounded log delivery.
 Add `pkg/moon_lander.formats` for YAML and selection by file extension.
+Add `pkg/moon_lander.persistence` for local journals and `moon_lander.tasks` for supervised consumers.
 Use `pkg/moon_lander.sinks` for console and file writers.
 Use `pkg/moon_lander.actors` for local workers, bounded queues, recovery and parallel gathers.
 Use `pkg/moon_lander.policy` for pure OPA Rego authorization gates powered by
@@ -45,7 +46,8 @@ the core and tasks packages. Only the process driver needs a Process grant.
 | [`moon_lander.diagnostics`](pkg/moon_lander/diagnostics) | `Code.parse`, `from_config`, `from_binding` | [Match a configuration failure](examples/quickstart/diagnostics.blood) |
 | [`moon_lander.logging`](pkg/moon_lander/logging) | `Logger.write`, `Logger.report`, `Event.all_properties` | [Capture a build event](examples/quickstart/logging.blood) |
 | [`moon_lander.sinks`](pkg/moon_lander.sinks) | `Console`, `File.rolling`, `FileLog` | [Drain a hosted logger](examples/logs/main.blood) |
-| [`moon_lander.eventing`](pkg/moon_lander/eventing) | `Reactor.new`, `Reactor.drive`, `Backoff.delay_ms` | [Fulfill an order](examples/quickstart/eventing.blood) or [replay payments](examples/receipts/main.blood) |
+| [`moon_lander.eventing`](pkg/moon_lander/eventing) | `append`, `Projection.step`, `Projection.snapshot`, `Reactor.drive` | [Fulfill an order](examples/quickstart/eventing.blood) or [replay payments](examples/receipts/main.blood) |
+| [`moon_lander.persistence`](pkg/moon_lander.persistence) | `FileStore` with `moon_lander.tasks.follow` | [Recover a receipt ledger](examples/recovery/main.blood) |
 | [`moon_lander.tasks`](pkg/moon_lander.tasks) | `supervise`, `run_workers`, `send`, `publish`, `publish_concurrent` | [Supervise workers](examples/jobs/supervised/main.blood), [share a ledger](examples/jobs/main.blood), [limit one subscriber](examples/builds/deadlines/main.blood) or [notify all concurrently](examples/builds/main.blood) |
 | [`moon_lander.actors`](pkg/moon_lander.actors) | `System.run_with`, `Ref.ask_within`, `retry`, `gather_cancellable` | [Route jobs](examples/workers/main.blood) or [recover a worker](examples/workers/resilient/main.blood) |
 
@@ -768,7 +770,7 @@ cd "$consumer"
 cat > package.blood <<'BLOOD'
 Package {
     name: "shipping"
-    version: "0.17.0"
+    version: "0.18.0"
     toolchain: "0.0.30"
     caps: []
 }
@@ -888,6 +890,98 @@ for the local dependency declarations.
 
 ## React to committed events
 
+### Recover a projection after a crash
+
+The [recovery app](examples/recovery/main.blood) submits two payments on every
+run. A supervised worker totals them and commits the receipt count, total and
+checkpoint together. To test a restart from this checkout, run
+
+```sh
+work="$(mktemp -d)"
+blood_local --frozen build recovery.main --release -o "$work/recovery"
+python3 examples/recovery/check.py "$work/recovery"
+```
+
+The [process test](examples/recovery/check.py) waits until the worker starts
+payment b and kills it before the second commit. It checks the saved 250 cents
+at position 1. The first restart delivers only b. The next restart delivers
+nothing. Both print `2 receipts, 750 cents, checkpoint 2`. The test also
+checks refusal of a truncated journal at scheduler widths 1 and 4.
+
+To try the app manually, run `"$work/recovery" "$work/ledger.json"` twice.
+The standalone example installs the [core and scheduler](#install-the-optional-scheduler)
+and adds one more package at the same revision.
+
+```sh
+blood_local pkg add "$url" --rev "$rev" --path pkg/moon_lander.persistence --caps Fs
+```
+
+The app uses `.Fs`, `.Scheduler`, `.Env` and `.Stdio`. Provide
+`moon_lander.persistence.FileStore(path)` for local storage. Substitute
+`moon_lander.eventing.MemoryStore` for a fresh, capability-free journal
+in [tests](examples/quickstart/eventing.blood). To implement another
+`JournalStore`, load the opaque image and atomically compare and replace
+it. Return `None` only for a new journal and `Conflict` for a stale image.
+
+### Choose an event identity and consumer
+
+- Call `moon_lander.eventing.append(stream, id, payload, correlation)`.
+  Payloads and projection state implement `std.Json`. Repeating the same ID
+  in the stream with identical encoded payload and correlation returns
+  the original position. Changed content fails with `DuplicateId`.
+- Use `read_after<T>(stream, position)` to read one record in order. Zero
+  selects the first record. At the tail the result is `None`.
+- Choose a stable `Projection { stream, consumer }`. Call `snapshot(initial)`
+  to read the position, typed value, lag and dead letters together. A new
+  consumer starts at zero. Keep codecs compatible across releases.
+- Call `step<T, S>` to attempt one record. Return `Apply(next_state)`
+  from the handler to commit. An append during delivery is preserved.
+  A conflicting checkpoint update fails with `Storage(Conflict)`.
+  Reload the latest snapshot before resuming.
+
+**Delivery is at least once.** A failed commit or interruption may cause the
+handler to run again. Only the journal's own state is committed with its
+checkpoint. For external writes, use an idempotency key such as stream,
+consumer and event ID in the destination.
+
+### Handle retries, dead letters and shutdown
+
+`Recovery {}` stops on failure with zero retries. Set `retries` to
+`Some(Retries { limit, schedule })` for a bounded number of additional
+attempts with capped `Backoff`. `Retry(code)` consumes available delays.
+`Reject(code)` bypasses them. Use safe codes, since they can be stored.
+
+Select `on_failure: .DeadLetter` to advance past a rejected or exhausted
+record. Its ID, position, attempt count and reason are saved with the new
+checkpoint while retaining the previous state. Retrieve the original record
+with `read_after<T>(stream, letter.position - 1)`. Storage and codec failures
+stop processing without quarantining an event.
+
+Pass a wait callback that returns false on interruption, a cancellation
+probe and an observer to `step`. Observations carry stream, consumer,
+position, attempt, lag and activity, including retry delay in milliseconds.
+The payload stays out of the observation. A successful commit reports the
+remaining lag. A handler already running at cancellation can finish its
+commit.
+
+Inside a supervised `Worker`, use `moon_lander.tasks.follow` to provide the
+scheduler waits and cancellation probe. It waits at the tail and reloads
+after conflicting writes. The host joins the worker before stopping hooks.
+Handlers and filesystem calls must return for shutdown to finish.
+
+### File store limits
+
+Use a stable file path in an existing trusted directory on a local filesystem.
+Cooperating writers use Blood's sibling lock and synced atomic replacement.
+A busy lock returns a conflict. Keep the lock file in place. FileStore reads
+and replaces a complete versioned JSON image and retains all events. Use it
+for small journals. Back up the file, keep it private and avoid editing or
+reformatting it. Missing storage starts a new journal. Invalid images fail
+closed. The process test covers abrupt process exit, without simulating
+power loss.
+
+### Drive an application-owned reactor
+
 Use [`moon_lander.eventing`](pkg/moon_lander/eventing) from the core package.
 The [standalone example](examples/quickstart/eventing.blood) works with
 `caps: []`. Construct a `Reactor` with your application context and the
@@ -913,7 +1007,7 @@ and account for possible duplicate delivery if a save failed.
 `configuration.TimeLimit` values and a positive multiplier. Retry attempts
 start at one. With 2 ms, 15 ms and a multiplier of 3, `delay_ms` returns
 2, 6, 15 and 15 for the first four attempts. The application owns the
-retry budget, waits and cancellation. Only the receipts example needs
+retry budget, waits and cancellation. The receipts example needs
 `.Scheduler` for its retry waits and `.Stdio` for output.
 
 ## Run local actors

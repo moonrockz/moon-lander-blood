@@ -215,7 +215,34 @@ priv fn topics(page: Page) -> Vec<Topic> {
                 ("from_error", "Map a policy failure to a checked moon_lander.diagnostics.Diagnostic under the policy.* code family."),
             ] },
         ],
+        .Persistence => [
+            Topic { title: "Persist a local journal", entries: [
+                ("FileStore", "Provide this layer with a stable path in a trusted directory. Writes compare the current contents under a sibling lock and replace the file with a synced image."),
+            ] },
+        ],
         .Eventing => [
+            Topic { title: "Store ordered events", entries: [
+                ("JournalStore", "Supply an opaque journal image and an atomic compare-and-replace operation. Return None only for a new journal."),
+                ("MemoryStore", "Give tests and short-lived consumers a shared journal for the lifetime of the layer."),
+                ("StoreError", "Distinguish conflicting writes, unavailable storage and corrupt images."),
+                ("append", "Append a JSON-encodable payload with a stable ID. Repeating the same content and correlation returns the original position."),
+                ("read_after", "Decode the next record after a position in one stream, or return None at the tail."),
+                ("JournalError", "Handle storage, identity, payload, projection state, cancellation and terminal delivery failures separately."),
+            ] },
+            Topic { title: "Recover consumer state", entries: [
+                ("Projection", "Choose a stream and consumer. Each pair has independent progress."),
+                ("Projection.snapshot", "Read the state and progress together. The initial value applies only before the first commit."),
+                ("Projection.step", "Process one record. Supply a handler, a wait returning false on cancellation, a cancellation probe and an observer."),
+                ("Progress", "Inspect the committed position, remaining lag, typed state and dead letters."),
+                ("Decision", "Apply a new state, request a retry or reject immediately. Use safe diagnostic codes for failures."),
+                ("Step", "Distinguish an idle consumer, committed state and a record set aside."),
+                ("Recovery", "Start with no retries and stop on failure. Enable retries and dead lettering explicitly."),
+                ("Retries", "Set the maximum additional attempts and their capped backoff."),
+                ("OnFailure", "Stop at the pending event or save a dead letter and advance past it."),
+                ("DeadLetter", "Find the original record by ID and position. Inspect the reason and total attempts."),
+                ("Observation", "Track a delivery by stream, consumer, position, attempt and lag. No payload is included."),
+                ("Activity", "Observe the tail, delivery attempts, delay in milliseconds, successful commits, quarantine and terminal rejection."),
+            ] },
             Topic { title: "Follow an event", entries: [
                 ("Record", "Return a committed payload with its positive position, stable event ID and optional correlation ID. Read records in increasing position order."),
                 ("Link", "Attach this to the outgoing command or event. The source event ID becomes the cause. The correlation ID passes through unchanged."),
@@ -289,6 +316,9 @@ priv fn topics(page: Page) -> Vec<Topic> {
             ] },
         ],
         .Tasks => [
+            Topic { title: "Follow a stream", entries: [
+                ("follow", "Call from a supervised worker with a JournalStore. Poll at the tail, retry conflicts from fresh progress and retire on cancellation."),
+            ] },
             Topic { title: "Publish validated options", entries: [
                 ("OptionsMonitor", "Share the current revision and its value across operations."),
                 ("OptionsMonitor.new", "Pass the result of Schema.bind to start at revision one. Invalid settings fail initialization."),
