@@ -1,0 +1,25 @@
+namespace moon_lander.eventing
+
+test "@case.j2.retry Eventing retry attempts start at one and saturate" {
+    let first = moon_lander.configuration.TimeLimit.parse("2ms")?
+    let cap = moon_lander.configuration.TimeLimit.parse("15ms")?
+    let policy = Backoff.new(first, cap, 3)?
+    let delays: Vec<u64> = []
+    for attempt in 1..5 { delays.push(policy.delay_ms(attempt)?) }
+    assert delays == [2, 6, 15, 15]
+    assert (try policy.delay_ms(0)) == .Err(.ZeroAttempt)
+}
+
+test "backoff rejects invalid bounds and saturates without overflowing" {
+    let first = moon_lander.configuration.TimeLimit.parse("2ms")?
+    let cap = moon_lander.configuration.TimeLimit.parse("2147483647ms")?
+    assert (try Backoff.new(cap, first, 2)) is .Err(.InvertedBounds)
+    assert (try Backoff.new(first, cap, 0)) is .Err(.ZeroMultiplier)
+    let fixed = Backoff.new(first, cap, 1)?
+    assert fixed.delay_ms(std.u64.MAX)? == 2
+    let huge = Backoff.new(first, cap, std.u64.MAX)?
+    assert huge.delay_ms(1)? == 2
+    assert huge.delay_ms(2)? == 2147483647
+    let doubling = Backoff.new(first, cap, 2)?
+    assert doubling.delay_ms(std.u64.MAX)? == 2147483647
+}

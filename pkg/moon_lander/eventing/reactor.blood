@@ -1,0 +1,85 @@
+namespace moon_lander.eventing
+
+/// An application record with a positive position in one ordered source.
+pub struct Record<T> {
+    pub position: u64
+    pub id: str
+    pub correlation: Option<str> = .None
+    pub payload: T
+}
+
+/// Attach this link to the outgoing command or event.
+@derive(Eq, Show)
+pub struct Link { pub cause: str, pub correlation: Option<str> }
+
+@derive(Copy, Eq, Show)
+pub enum Signal { Start, Wake, Stop }
+
+@derive(Copy, Eq, Show)
+pub enum Phase { New, Running, Stopped, Failed }
+
+@derive(Copy, Eq)
+pub enum Failure<E> {
+    InvalidSignal { phase: Phase, signal: Signal },
+    InvalidPosition { after: u64, received: u64 },
+    MissingId { position: u64 },
+    Read { after: u64, cause: E },
+    Delivery { position: u64, cause: E },
+    Checkpoint { position: u64, cause: E },
+}
+
+/// A synchronous projection over application-owned storage.
+@derive(Copy)
+pub struct Reactor<C> {
+    pub context: C
+    priv saved: u64
+    priv state: Phase
+}
+
+/// Resume after the last saved position, or pass zero for a fresh projection.
+pub fn Reactor.new<C: std.Storable>(move context: C, checkpoint: u64) -> Reactor<C> {
+    Reactor { context, saved: checkpoint, state: .New }
+}
+
+pub fn Reactor.checkpoint<C>(reactor: Reactor<C>) -> u64 { reactor.saved }
+pub fn Reactor.phase<C>(reactor: Reactor<C>) -> Phase { reactor.state }
+
+/// Catch up at start, on explicit wakes and once more before stopping.
+/// Read the next committed record after the supplied position, or None at the tail.
+/// On failure restart from the store's checkpoint. Delivery may be repeated.
+pub fn Reactor.drive<C: std.Storable, T: std.Storable, E: std.Storable>(
+    mut reactor: Reactor<C>, signal: Signal,
+    read: (mut C, u64) -> Result<Option<Record<T>>, E> from { read },
+    deliver: (mut C, T, move Link) -> Result<(), E> from { deliver },
+    save: (mut C, u64) -> Result<(), E> from { save },
+) -> Result<(), Failure<E>> {
+    let allowed = match signal {
+        .Start => reactor.state == .New,
+        .Wake | .Stop => reactor.state == .Running,
+    }
+    if !allowed { return .Err(.InvalidSignal { phase: reactor.state, signal }) }
+    // Only a successful read of the tail completes this transition.
+    reactor.state = .Failed
+    loop {
+        let after = reactor.saved
+        let record = match move read(mut reactor.context, after) {
+            .Err(cause) => return .Err(.Read { after, cause }),
+            .Ok(.None) => break,
+            .Ok(.Some(item)) => item,
+        }
+        let position = record.position
+        if position <= after { return .Err(.InvalidPosition { after, received: position }) }
+        if record.id.is_empty() { return .Err(.MissingId { position }) }
+        let link = Link { cause: record.id.clone(), correlation: record.correlation.clone() }
+        match move deliver(mut reactor.context, record.payload, move link) {
+            .Err(cause) => return .Err(.Delivery { position, cause }),
+            .Ok => (),
+        }
+        match move save(mut reactor.context, position) {
+            .Err(cause) => return .Err(.Checkpoint { position, cause }),
+            .Ok => reactor.saved = position,
+        }
+    }
+    reactor.state = if signal == .Stop { .Stopped } else { .Running }
+    .Ok(())
+}
