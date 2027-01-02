@@ -156,7 +156,8 @@ pub fn supervise_until<T: std.Storable, S: std.Storable>(
                 if remaining(budget) == 0 { outer.cancel(); break }
             }
         }
-        let outcome = host.run<T, S>(
+        let outcome = host.run_until<T, S>(
+            { => stop.is_cancelled() || std.tasks.scope_cancelled() },
             prepare,
             { run, event =>
                 if event == .Stopping { begin(budget) }

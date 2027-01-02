@@ -37,6 +37,7 @@ priv fn topics(page: Page) -> Vec<Topic> {
             ] },
             Topic { title: "Run and observe", entries: [
                 ("Host.run", "Prepare fresh state, observe lifetime events, run service hooks and execute one command. Failed preparation skips startup and the command. Hook and command errors are returned as values so shutdown can finish."),
+                ("Host.run_until", "After preparation, check an external stop predicate before each startup turn, readiness and command entry. Shutdown still visits every service that earned cleanup."),
                 ("Run", "The services field holds the shared state for this invocation. Observers, hooks and the command see the same state."),
                 ("Event", "Started signals readiness. Stopping precedes cleanup and Stopped follows it. These events belong to the entire run."),
                 ("Failure.log", "Log the stage and kind of failure, plus the service and phase or worker index where applicable. The error text is omitted."),

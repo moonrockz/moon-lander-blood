@@ -254,3 +254,37 @@ test "a stop during Start preserves eligibility and skips later services and wor
         assert outcome.services == .Some("11")
     }
 }
+
+test "supervision checks external cancellation before startup and readiness" {
+    let grace = moon_lander.configuration.TimeLimit.parse("2s")?
+    provide { std.tasks.PoolTasks, Retire } {
+        for pre_cancelled in [false, true] {
+            for registered in [true, false] {
+                let host = moon_lander.hosting.Host.new<()>()
+                if registered {
+                    host.add("cleanup", (), [.Stop])?
+                    host.add("queue", (), [.Starting, .Start, .Started, .Stop])?
+                }
+                let stop = std.tasks.CancelSource.new()
+                defer stop.close()
+                if pre_cancelled { stop.cancel() }
+                let outcome = supervise_until<(), str>(host, 1, grace, stop,
+                    { =>
+                        if !pre_cancelled { stop.cancel() }
+                        .Ok("")
+                    },
+                    { run, event =>
+                        match event {
+                            .Started => run.services.push("ready"),
+                            .Stopping => run.services.push("stopping"),
+                            .Stopped => run.services.push(",stopped"),
+                        }
+                    },
+                    { _, _, _ => .Err(.Application("unexpected hook")) },
+                    { _ => .Err(.Application("unexpected command")) })?
+                assert outcome.reason == .Requested && outcome.failures.is_empty()
+                assert outcome.services == .Some("stopping,stopped")
+            }
+        }
+    }
+}
