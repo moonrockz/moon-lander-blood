@@ -1,0 +1,60 @@
+namespace moon_lander.configuration
+
+@derive(Copy, moon_lander.configuration.Bind)
+priv struct Database { priv port: u16 }
+
+@derive(moon_lander.configuration.Bind)
+priv struct Application {
+    priv database: Database
+    priv tags: Vec<str>
+    priv quotas: Map<str, u16>
+    priv r#region: Option<str>
+}
+
+test "@case.binding.nested Bind a nested record and collections" {
+    let snapshot = settings("app.database.port=81\napp.tags=['a','b']\napp.quotas.'us.east'=4")?
+    let options = snapshot.bind<Application>("app")?
+    assert options.database.port == 81 && options.r#region is .None
+    assert options.tags == ["a", "b"]
+    assert options.quotas.lookup("us.east") == .Some(4)
+}
+
+@derive(Copy, moon_lander.configuration.Bind)
+priv struct Checked { priv database: Database, priv enabled: bool }
+
+test "@case.binding.collect Collect independent failures before startup" {
+    let snapshot = settings("app.database.port='bad'\napp.typo=1", [("CHECK_APP__ENABLED", "yes")])?
+    let .Err(errors) = snapshot.checked<Checked>("app", .Reject) else { assert false; return }
+    assert errors.len() == 3
+    assert errors[0].message().contains("app.database.port from check.toml")
+    assert errors[1].message().contains("app.enabled from CHECK_APP__ENABLED")
+    assert errors[2].message() == "Unknown key at app.typo from check.toml"
+}
+
+@derive(Copy, moon_lander.configuration.Decode)
+priv enum Mode { Read, Write }
+
+@derive(Copy, moon_lander.configuration.Bind)
+priv struct AccessMode { priv mode: Mode = .Read }
+
+test "derived enums accept exact variant names and reject unrelated text" {
+    assert settings("io.mode='Write'")?.bind<AccessMode>("io")?.mode is .Write
+    assert settings("")?.bind<AccessMode>("io")?.mode is .Read
+    let bad = settings("io.mode='secret'")?
+    let .Err(error) = try bad.bind<AccessMode>("io") else { assert false; return }
+    assert !error.message().contains("secret")
+}
+
+test "map and list failures keep the rejected key or index and omit the input" {
+    let snapshot = settings("app.database.port=81\napp.tags=['a',1]\napp.quotas.'us.east'='private'")?
+    let .Err(errors) = snapshot.checked<Application>("app") else { assert false; return }
+    assert errors.len() == 2
+    assert errors[0].message() == "Item 1: Expected text at app.tags from check.toml"
+    assert errors[1].message() == "Key us.east: Expected integer from 0 to 65535 at app.quotas from check.toml"
+}
+
+test "command paths reject empty segments and reserved keys" {
+    for path in ["", "app..port", ".port", "app.", r#"app.$env"#] {
+        assert (try Layer.argument(path, .Integer(1))) is .Err
+    }
+}

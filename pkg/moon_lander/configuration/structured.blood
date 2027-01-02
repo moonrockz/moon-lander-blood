@@ -1,0 +1,54 @@
+namespace moon_lander.configuration
+
+impl<T: Decode> Decode for Option<T> {
+    fn decode_setting(value: Value) -> Option<T> fails { InvalidValue } {
+        if value is .Null { return .None }
+        .Some(Decode.decode_setting<T>(value)?)
+    }
+}
+
+impl<T: Decode + std.Storable> Decode for Vec<T> {
+    fn decode_setting(value: Value) -> Vec<T> fails { InvalidValue } {
+        let .Array(items) = value else { fail InvalidValue { reason: "Expected a list" } }
+        let values: Vec<T> = []
+        for i in 0..items.len() {
+            let item = Decode.decode_setting<T>(items[i]) catch {
+                InvalidValue { reason } => fail InvalidValue { reason: "Item $i: $reason" },
+            }
+            values.push(move item)
+        }
+        values
+    }
+}
+
+impl<T: Decode + std.Storable> Decode for Map<str, T> {
+    fn decode_setting(value: Value) -> Map<str, T> fails { InvalidValue } {
+        let .Object(fields) = value else { fail InvalidValue { reason: "Expected a map" } }
+        let result = Map.new<str, T>()
+        for (name, field) in fields {
+            let item = Decode.decode_setting<T>(field) catch {
+                InvalidValue { reason } => fail InvalidValue { reason: "Key $name: $reason" },
+            }
+            result.insert(name.clone(), move item)
+        }
+        result
+    }
+}
+
+pub fn optional_field<T: Decode>(snapshot: Snapshot, section: str, field: str) -> Option<T> fails { BindingError } {
+    read_field<T>(snapshot, field_path(section, field))?
+}
+
+pub fn nested_field<T: Bind>(snapshot: Snapshot, section: str, field: str) -> T fails { BindingError } {
+    let path = field_path(section, field)
+    if snapshot.lookup(path) is .Some(setting) {
+        fail .Decode { path, reason: "Expected a section", sources: [setting.source.clone()] }
+    }
+    T.from_section(snapshot, path)?
+}
+
+pub fn override_nested<T: Bind>(mut slot: T, snapshot: Snapshot, section: str, field: str) fails { BindingError } {
+    if snapshot.value_at(field_path(section, field).split(".")) is .Some {
+        slot = nested_field<T>(snapshot, section, field)?
+    }
+}

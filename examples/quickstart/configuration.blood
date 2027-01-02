@@ -36,19 +36,14 @@ test "bind server settings from deployment, profile and environment" {
     )
 }
 
-priv fn token_reference(value: moon_lander.configuration.Value) -> bool {
-    let .Object(fields) = value else { return false }
-    fields.len() == 1 && fields[0].0 == "env" && fields[0].1 is .Text
-}
-
 test "an extension reads settings by literal key and traces each override" {
     let settings = moon_lander.configuration.merge("tool", [
         .Toml { source: .File("project.toml"), text: "[export]\n'file.name'='items'\ncredential.user='old'" },
         .Parsed { source: .Named("member"), document: .Object([
-            ("export", .Object([("credential", .Object([("env", .Text("TOKEN"))]))])),
+            ("export", .Object([("credential", .Secret(.Env("TOKEN")))])),
         ]) },
         .Environment([("TOOL_EXPORT", "ignored"), ("TOOL_EXPORT__FORMAT", "json")]),
-    ], .{ ignored_names: ["TOOL_EXPORT"], atomic: .Some(token_reference) })?
+    ], .{ ignored_names: ["TOOL_EXPORT"] })?
     assert settings.keys(["export"]) == .Some(["credential", "file.name", "format"])
     assert settings.lookup("export.credential.user") is .None
     let .Some(entry) = settings.at(["export", "format"]) else { assert false; return }

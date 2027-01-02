@@ -73,7 +73,12 @@ priv fn apply_environment(
     for i in 0..vars.len() {
         let item = vars[i]
         let (_, raw) = env[item.index]
-        let _ = overlay(mut snapshot.root, item.path, decode(raw), .Environment(item.name.clone()), rank + i, policy)
+        for part in item.path {
+            if part.starts_with(r#"$"#) { fail .InvalidVariable(item.name.clone()) }
+        }
+        let source = Source.Environment(item.name.clone())
+        let checked = normalize(decode(raw), source, item.normalized)?
+        let _ = overlay(mut snapshot.root, item.path, checked, source, rank + i, policy)
     }
     rank + vars.len()
 }

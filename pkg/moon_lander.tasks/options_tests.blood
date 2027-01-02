@@ -1,0 +1,50 @@
+namespace moon_lander.tasks
+
+@derive(Copy, moon_lander.configuration.Bind)
+priv struct Limits { priv workers: u16 }
+
+priv fn bounds(value: Limits) -> Vec<moon_lander.configuration.Violation> {
+    if value.workers == 0 { return [.{ fields: ["workers"], message: "Expected positive workers" }] }
+    []
+}
+
+priv fn candidate(n: u16) -> moon_lander.configuration.Snapshot fails { moon_lander.configuration.Error } {
+    moon_lander.configuration.merge("test", [.Toml { source: .Defaults, text: "pool.workers=$n" }])?
+}
+
+test "@case.reload.commit Keep the last valid options until a successful reload" {
+    let schema = moon_lander.options.Schema<Limits> { section: "pool", validate: .Some(bounds) }
+    let monitor = OptionsMonitor.new(schema.bind(candidate(2)?))?
+    defer monitor.close()
+    let original = monitor.snapshot()
+    let notifications: Vec<u64> = []
+    let invalid = candidate(0)?
+    assert (try monitor.reload(1, schema.bind(invalid)) { value => notifications.push(value.revision) }) is .Err(.Invalid)
+    assert monitor.snapshot().revision == 1 && monitor.snapshot().value.workers == 2
+    let valid = candidate(4)?
+    let revision = monitor.reload(1, schema.bind(valid)) { value =>
+        if monitor.snapshot().value.workers == 4 { notifications.push(value.revision) }
+    }?
+    assert revision == 2 && notifications == [2]
+    assert original.revision == 1 && original.value.workers == 2
+    assert (try monitor.reload(1, schema.bind(valid)) { _ => notifications.push(3) }) is .Err(.Stale { current: 2 })
+    assert notifications == [2]
+}
+
+@timeout(ms: 5000)
+test "concurrent reloads from the same revision publish only once" {
+    let schema = moon_lander.options.Schema<Limits> { section: "pool" }
+    let monitor = OptionsMonitor.new(schema.bind(candidate(1)?))?
+    defer monitor.close()
+    let a = schema.bind(candidate(2)?)
+    let b = schema.bind(candidate(3)?)
+    provide { std.tasks.PoolTasks } {
+        scope {
+            let job = fork { try monitor.reload(1, a.clone()) { _ => () } }
+            let result = try monitor.reload(1, move b) { _ => () }
+            let other = job.join_ok()
+            assert (result is .Ok(2) && other is .Err(.Stale { current: 2 })) ||
+                (other is .Ok(2) && result is .Err(.Stale { current: 2 }))
+        }
+    }
+}

@@ -1,0 +1,60 @@
+namespace moon_lander.options
+
+/// Share the same validation policy across initial preparation and explicit reloads.
+pub struct Schema<T> {
+    pub section: str
+    pub unknown: moon_lander.configuration.UnknownKeys = .Allow
+    pub validate: Option<fn(T) -> Vec<moon_lander.configuration.Violation>> = .None
+}
+
+@derive(Copy)
+pub struct Options<T> { priv value: T }
+
+pub fn Options.get<T: std.Clone>(options: Options<T>) -> T { options.value.clone() }
+
+pub fn Schema.bind<T: moon_lander.configuration.Bind>(
+    schema: Schema<T>, snapshot: moon_lander.configuration.Snapshot,
+) -> Result<Options<T>, Vec<moon_lander.configuration.BindingError>> {
+    match move snapshot.checked<T>(schema.section, schema.unknown, schema.validate) {
+        .Ok(value) => .Ok(Options<T> { value }),
+        .Err(errors) => .Err(errors),
+    }
+}
+
+pub struct NamedOptions<T> { priv values: Map<str, Options<T>> }
+
+/// Bind each direct child as its own section. Reject the entire set on failure.
+pub fn Schema.named<T: moon_lander.configuration.Bind + std.Storable>(
+    schema: Schema<T>, snapshot: moon_lander.configuration.Snapshot,
+) -> Result<NamedOptions<T>, Vec<moon_lander.configuration.BindingError>> {
+    let parts: Vec<str> = if schema.section.is_empty() { [] } else { schema.section.split(".") }
+    let .Some(keys) = snapshot.keys(parts) else { return .Err([.Missing(schema.section.clone())]) }
+    let values = Map.new<str, Options<T>>()
+    let failures: Vec<moon_lander.configuration.BindingError> = []
+    for name in keys {
+        let path = if schema.section.is_empty() { name.clone() } else { "${schema.section}.$name" }
+        if name.is_empty() || name.contains(".") {
+            failures.push(.Decode { path, reason: "Expected a nonempty name without dots", sources: [] })
+            continue
+        }
+        if snapshot.lookup(path) is .Some(entry) {
+            failures.push(.Decode { path, reason: "Expected a named section", sources: [entry.source.clone()] })
+            continue
+        }
+        let child = Schema<T> { section: path, unknown: schema.unknown, validate: schema.validate }
+        match move child.bind(snapshot) {
+            .Ok(options) => values.insert(name.clone(), move options),
+            .Err(errors) => for error in errors { failures.push(error.clone()) },
+        }
+    }
+    if !failures.is_empty() { return .Err(failures) }
+    .Ok(NamedOptions<T> { values })
+}
+
+@derive(Eq, Show)
+pub struct MissingName { pub name: str }
+
+pub fn NamedOptions.get<T: std.Storable + std.Clone>(options: NamedOptions<T>, name: str) -> T fails { MissingName } {
+    let .Some(entry) = options.values.lookup(name) else { fail MissingName { name: name.clone() } }
+    entry.get()
+}

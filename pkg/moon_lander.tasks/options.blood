@@ -1,0 +1,52 @@
+namespace moon_lander.tasks
+
+/// An owned operation snapshot. Later publications cannot mutate it.
+@derive(Copy)
+pub struct OptionsSnapshot<T> { pub revision: u64, pub value: T }
+
+pub struct OptionsMonitor<T> {
+    priv current: std.sync.Mutex<OptionsSnapshot<T>>
+}
+
+pub enum ReloadError {
+    Invalid(Vec<moon_lander.configuration.BindingError>),
+    Stale { current: u64 },
+    Exhausted,
+}
+
+pub fn OptionsMonitor.new<T: std.Storable + std.Portable + std.Clone>(
+    move candidate: Result<moon_lander.options.Options<T>, Vec<moon_lander.configuration.BindingError>>,
+) -> OptionsMonitor<T> fails { ReloadError } {
+    let value = match move candidate { .Ok(bound) => bound, .Err(errors) => fail .Invalid(errors) }
+    let current = std.sync.Mutex.new(OptionsSnapshot<T> { revision: 1, value: value.get() })
+    OptionsMonitor<T> { current }
+}
+
+pub fn OptionsMonitor.snapshot<T: std.Storable + std.Portable + std.Clone>(
+    monitor: OptionsMonitor<T>,
+) -> OptionsSnapshot<T> {
+    monitor.current.with { active => active.clone() }
+}
+
+/// Validate outside the lock. Competing writers must use the revision they read.
+/// The callback receives the committed snapshot and can safely read the monitor.
+pub fn OptionsMonitor.reload<T: std.Storable + std.Portable + std.Clone>(
+    monitor: OptionsMonitor<T>, expected: u64,
+    move candidate: Result<moon_lander.options.Options<T>, Vec<moon_lander.configuration.BindingError>>,
+    changed: (OptionsSnapshot<T>) -> () from {},
+) -> u64 fails { ReloadError } {
+    let options = match move candidate { .Ok(bound) => bound, .Err(errors) => fail .Invalid(errors) }
+    let result: Result<OptionsSnapshot<T>, ReloadError> = monitor.current.with { active =>
+        if active.revision != expected { return .Err(.Stale { current: active.revision }) }
+        if active.revision == std.u64.MAX { return .Err(.Exhausted) }
+        active = OptionsSnapshot<T> { revision: expected + 1, value: options.get() }
+        .Ok(active.clone())
+    }
+    let published = result?
+    changed(published)
+    published.revision
+}
+
+pub fn OptionsMonitor.close<T: std.Storable + std.Portable>(move monitor: OptionsMonitor<T>) {
+    let _ = monitor.current.into_inner()
+}

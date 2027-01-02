@@ -1,0 +1,34 @@
+namespace moon_lander.formats
+
+test "@case.formats.mixed Merge typed YAML and JSON under command overrides" {
+    let yaml = document("base.yml", "app:\n  port: 80\n  tags: [one, two]\n  flag: true\n  version: '3'")?
+    let json = document("app.json", r#"{"app":{"port":81}}"#)?
+    let first = moon_lander.configuration.merge("test", [yaml.clone(), json.clone()])?
+    assert first.lookup("app.port") is .Some(moon_lander.configuration.Setting { value: .Integer(81), source: .File("app.json") })
+    let cli = moon_lander.configuration.Layer.argument("app.port", .Integer(82))?
+    let merged = moon_lander.configuration.merge("test", [yaml, json, cli])?
+    assert merged.lookup("app.port") is .Some(moon_lander.configuration.Setting { value: .Integer(82), source: .Named("command line") })
+    assert merged.lookup("app.tags") is .Some(moon_lander.configuration.Setting { value: .Array(tags), source: .File("base.yml") }) &&
+        tags.len() == 2 && tags[0] is .Text("one") && tags[1] is .Text("two")
+    assert merged.lookup("app.flag") is .Some(moon_lander.configuration.Setting { value: .Boolean(true), .. })
+    assert merged.lookup("app.version") is .Some(moon_lander.configuration.Setting { value: .Text("3"), .. })
+}
+
+test "all three file formats accept marked references" {
+    for layer in [
+        document("test.TOML", r#"token={"$env"="TOKEN"}"#)?,
+        document("test.JSON", r#"{"token":{"$env":"TOKEN"}}"#)?,
+        document("test.YAML", r#"token: { $env: TOKEN }"#)?,
+    ] {
+        let snapshot = moon_lander.configuration.merge("test", [layer.clone()])?
+        assert snapshot.lookup("token") is .Some(moon_lander.configuration.Setting { value: .Secret(.Env("TOKEN")), .. })
+    }
+}
+
+test "invalid format inputs fail without echoing document text" {
+    for input in ["a: private\na: 2", "a: &a private", "[private]", "a: private\n---\na: 2"] {
+        assert (try document("bad.yml", input)) is .Err(.InvalidDocument(.File("bad.yml")))
+    }
+    assert (try document("bad.json", "{private")) is .Err(.InvalidDocument(.File("bad.json")))
+    assert (try document("bad.ini", "")) is .Err(.UnsupportedFile("bad.ini"))
+}

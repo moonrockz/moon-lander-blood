@@ -30,22 +30,17 @@ priv fn project(input: str) -> moon_lander.configuration.Value fails { Problem }
     node(doc, root)?
 }
 
-priv fn reference(value: moon_lander.configuration.Value) -> bool {
-    let .Object(fields) = value else { return false }
-    fields.len() == 1 && fields[0].0 == "env" && fields[0].1 is .Text
-}
-
 priv fn settings() -> moon_lander.configuration.Snapshot fails { Problem, moon_lander.configuration.Error } {
     let workspace = project("codegen:\n  avro:\n    file.name: schema\n    format: json\n")?
     moon_lander.configuration.merge("tool", [
         .Toml { source: .File("system.toml"), text: "[codegen.avro]\nnamespace='shop'\nformat='text'" },
         .Parsed { source: .File("workspace.yaml"), document: workspace },
-        .Toml { source: .File("member.toml"), text: "codegen.avro.credential={env='TOKEN'}" },
+        .Toml { source: .File("member.toml"), text: r#"codegen.avro.credential={"$env"='TOKEN'}"# },
         .Environment([("TOOL_WORKSPACE", "shop"), ("TOOL_CODEGEN__AVRO__SCALE", "4")]),
         .Parsed { source: .Named("command line"), document: .Object([
             ("codegen", .Object([("avro", .Object([("format", .Text("binary"))]))])),
         ]) },
-    ], .{ ignored_names: ["TOOL_WORKSPACE"], atomic: .Some(reference) })?
+    ], .{ ignored_names: ["TOOL_WORKSPACE"] })?
 }
 
 priv fn report() needs { std.sys.Stdio } fails { Problem, moon_lander.configuration.Error } {

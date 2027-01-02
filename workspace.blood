@@ -1,4 +1,4 @@
 Workspace {
-    members: ["pkg/moon_lander", "pkg/moon_lander.tasks", "pkg/moon_lander.process", "pkg/moon_lander.actors", "pkg/moon_lander.policy", "pkg/moon_lander.sinks", "examples/logs", "examples/layers", "examples/receipts", "examples/workers", "examples/jobs", "examples/daemon", "examples/builds", "examples/impact", "examples/hello", "examples/gate", "examples/quickstart"]
+    members: ["pkg/moon_lander", "pkg/moon_lander.tasks", "pkg/moon_lander.process", "pkg/moon_lander.actors", "pkg/moon_lander.policy", "pkg/moon_lander.sinks", "pkg/moon_lander.formats", "examples/settings", "examples/logs", "examples/layers", "examples/receipts", "examples/workers", "examples/jobs", "examples/daemon", "examples/builds", "examples/impact", "examples/hello", "examples/gate", "examples/quickstart"]
     toolchain: "0.0.30"
 }

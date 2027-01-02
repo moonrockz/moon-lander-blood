@@ -1,0 +1,9 @@
+Package {
+    name: "moon_lander.formats"
+    version: "0.17.0"
+    caps: []
+    deps: [
+        Dep { name: "moon_lander" }
+        Dep { name: "yaml", source: .Blood }
+    ]
+}

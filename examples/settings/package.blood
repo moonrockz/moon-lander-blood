@@ -1,0 +1,11 @@
+Package {
+    name: "settings"
+    version: "0.17.0"
+    entry: "settings.main"
+    caps: [.Scheduler, .Stdio]
+    deps: [
+        Dep { name: "moon_lander" }
+        Dep { name: "moon_lander.formats" }
+        Dep { name: "moon_lander.tasks", caps: [.Scheduler] }
+    ]
+}
