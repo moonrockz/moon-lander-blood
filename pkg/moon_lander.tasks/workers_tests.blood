@@ -1,0 +1,129 @@
+namespace moon_lander.tasks
+
+priv shareable service Totals {
+    fn increment()
+    fn closed()
+    fn read() -> (u64, u64)
+}
+
+priv fn dispose(move value: std.sync.Mutex<u64>) { let _ = value.into_inner() }
+
+priv layer Totals.Live: Totals {
+    let counter: std.sync.Mutex<u64> = std.sync.Mutex.new(0u64)
+    defer dispose(move counter)
+    let released: std.sync.Mutex<u64> = std.sync.Mutex.new(0u64)
+    defer dispose(move released)
+    fn increment() { counter.with { n => n = n + 1 } }
+    fn closed() { released.with { n => n = n + 1 } }
+    fn read() -> (u64, u64) { (counter.with { n => n }, released.with { n => n }) }
+}
+
+priv fn increment(mut local: u64) -> u64 needs { Totals } {
+    Totals.increment()
+    local = local + 1
+    local
+}
+
+test "@case.services.workers Workers own private counters and share an application counter" {
+    provide { std.tasks.PoolTasks, Totals.Live } {
+        let results = run_workers<u64, (u64, u64), str>(
+            2, { _ => .Ok(0) },
+            { local, _ =>
+                let first = increment(mut local)
+                .Ok((first, increment(mut local)))
+            },
+            { move _, _ => Totals.closed(); .Ok(()) },
+        )?
+        assert results.len() == 2
+        for result in results { assert result == .Finished(.Ok((1, 2))) }
+        assert Totals.read() == (4u64, 2u64)
+    }
+}
+
+test "worker errors stay in index order and independent workers finish" {
+    provide { std.tasks.PoolTasks } {
+        let results = run_workers<std.sync.Mutex<u64>, u64, u64>(
+            4,
+            { i => if i == 1 { .Err(i) } else { .Ok(std.sync.Mutex.new(i)) } },
+            { _, i => if i == 2 { .Err(10 + i) } else { .Ok(i) } },
+            { move local, _ =>
+                let value = local.into_inner()
+                if value >= 2 { .Err(20 + value) } else { .Ok(()) }
+            },
+        )?
+        assert results[0] == .Finished(.Ok(0))
+        assert results[1] == .Finished(.Err(.Acquire(1)))
+        assert results[2] == .Finished(.Err(.Both { body: 12, release: 22 }))
+        assert results[3] == .Finished(.Err(.Release(23)))
+    }
+}
+
+test "invalid worker counts reject before acquisition" {
+    provide { std.tasks.PoolTasks, Totals.Live } {
+        for count in [0u64, 65u64] {
+            let rejected = try {
+                let _ = run_workers<(), (), ()>(count, { _ => Totals.increment(); .Ok(()) },
+                    { _, _ => .Ok(()) }, { move _, _ => .Ok(()) })?
+                false
+            } catch { InvalidWorkerCount { value } => value == count }
+            assert rejected
+        }
+        assert Totals.read() == (0u64, 0u64)
+    }
+}
+
+test "cancellation joins blocked work and releases its dependency" {
+    let p = probe()
+    provide { std.tasks.PoolTasks } {
+        scope {
+            let job = fork {
+                run_workers<(), (), str>(1, { _ => .Ok(()) },
+                    { _, _ => block(p) },
+                    { move _, _ =>
+                        checkpoint() catch {
+                            std.tasks.Cancelled {} => return .Err("release interrupted"),
+                        }
+                        record(p, "released")
+                        .Ok(())
+                    },
+                ) catch { InvalidWorkerCount { .. } => [] }
+            }
+            let entered = p.entered.wait_timeout(std.time.seconds(2))
+            std.tasks.scope_token().cancel()
+            let results = job.join_ok()
+            assert entered && results.len() == 1
+            assert results[0] == .Finished(.Err(.Body("interrupted")))
+        }
+    }
+    assert finish(move p) == "entered,stopped,released"
+}
+
+test "pre-cancelled workers skip acquisition" {
+    provide { std.tasks.PoolTasks, Totals.Live } {
+        scope {
+            std.tasks.scope_token().cancel()
+            let results = run_workers<(), (), ()>(2, { _ => Totals.increment(); .Ok(()) },
+                { _, _ => .Ok(()) }, { move _, _ => .Ok(()) })?
+            for result in results { assert result == .Skipped }
+            assert Totals.read() == (0u64, 0u64)
+        }
+    }
+}
+
+test "parallel workers rendezvous on distinct native threads" {
+    provide { std.tasks.PoolTasks } {
+        if std.tasks.Tasks.width() < 2 { return }
+        let ready = std.sync.Latch.new(2)
+        let results = run_workers<(), u64, ()>(2, { _ => .Ok(()) },
+            { _, _ =>
+                let id = std.perf.thread_id()
+                ready.count_down()
+                if ready.wait_timeout(std.time.seconds(2)) { .Ok(id) } else { .Err(()) }
+            },
+            { move _, _ => .Ok(()) },
+        )?
+        let .Finished(.Ok(first)) = results[0] else { assert false; return }
+        let .Finished(.Ok(second)) = results[1] else { assert false; return }
+        assert first != second
+    }
+}

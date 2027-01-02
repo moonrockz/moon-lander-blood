@@ -1,0 +1,44 @@
+namespace moon_lander.tasks
+
+@derive(Copy, Eq, Show)
+pub struct InvalidWorkerCount { pub value: u64 }
+
+/// Skipped means the worker observed cancellation before acquisition.
+/// Once admitted, a worker reports its own cooperative cancellation as data.
+@derive(Copy, Eq)
+pub enum WorkerOutcome<A, E> {
+    Skipped
+    Finished(Result<A, moon_lander.services.Failure<E>>)
+}
+
+/// Give each logical worker its own dependency. The caller supplies shared
+/// services through Blood layers. Join every worker and return in index order.
+pub fn run_workers<S: ?Discard + std.Storable, A: std.Storable + std.Portable, E: std.Storable + std.Portable>(
+    count: u64,
+    acquire: (u64) -> Result<S, E> from {},
+    body: (mut S, u64) -> Result<A, E> from {},
+    release: (move S, u64) -> Result<(), E> from {},
+) -> Vec<WorkerOutcome<A, E>> needs { std.tasks.Tasks } fails { InvalidWorkerCount } {
+    if count == 0 || count > 64 { fail InvalidWorkerCount { value: count } }
+    scope {
+        let jobs: Vec<std.tasks.Task<WorkerOutcome<A, E>, std.tasks.NoError>> = Vec.with_capacity(count)
+        for index in 0..count {
+            let job = fork {
+                let outcome: WorkerOutcome<A, E> = if std.tasks.scope_cancelled() {
+                    .Skipped
+                } else {
+                    .Finished(moon_lander.services.scoped<S, A, E>(
+                        { => acquire(index) },
+                        { local => body(mut local, index) },
+                        { move local => release(move local, index) },
+                    ))
+                }
+                outcome
+            }
+            jobs.push_linear(move job)
+        }
+        let ordered: Vec<WorkerOutcome<A, E>> = Vec.with_capacity(count)
+        for job in move jobs { ordered.push(job.join_ok()) }
+        ordered
+    }
+}
