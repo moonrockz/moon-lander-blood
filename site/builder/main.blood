@@ -43,7 +43,7 @@ priv fn description(page: Page) -> str {
         .Diagnostics => "Match checked codes and trace configuration failures to the fields and sources involved.",
         .Logging => "Capture typed values, render templates and send structured events to your own sink.",
         .Eventing => "React to committed events, preserve their cause and correlation, and resume from a saved checkpoint.",
-        .Actors => "Send typed messages to stateful workers, schedule deliveries and gather results in order.",
+        .Actors => "Bound worker queues, set ask deadlines, recover from failures and gather results in order.",
         .Tasks => "Supervise workers, bound host shutdown, set handler deadlines and publish concurrently.",
         .Coverage => "Explore the suite cases verified on Blood and the limits of this binding.",
     }
@@ -137,7 +137,7 @@ priv fn overview(mut v: web.View<()>) {
     v.section(class: "sky") { v =>
         v.div(class: "wrap hero") { v =>
             v.div(class: "intro") { v =>
-                v.cls_text("p", "eyebrow", "Moonrockz  /  v0.14.0")
+                v.cls_text("p", "eyebrow", "Moonrockz  /  v0.15.0")
                 v.h1 { v =>
                     v.text("Moon-Lander ")
                     v.cls_text("span", "accent", "for Blood")

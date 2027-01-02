@@ -1,6 +1,6 @@
 # Moon-Lander for Blood
 
-`moon_lander` 0.14.0 provides an application host, scoped dependencies, typed configuration,
+`moon_lander` 0.15.0 provides an application host, scoped dependencies, typed configuration,
 request dispatch, notification publication, checkpointed event processing,
 diagnostics and structured logging.
 Optional packages add OPA Rego policy gating, process signals, supervised shutdown, deadlines, concurrent delivery, worker scopes and local actors.
@@ -24,7 +24,7 @@ to run the site locally.
 Install the core package at `pkg/moon_lander` for hosting, service lifetimes, configuration,
 requests, ordered publication, eventing, diagnostics and logging. Add the optional
 `pkg/moon_lander.tasks` package for supervision, deadlines, cancellation, concurrent publication and worker scopes.
-Use `pkg/moon_lander.actors` for local workers, schedules and bounded gather.
+Use `pkg/moon_lander.actors` for local workers, bounded queues, recovery and parallel gathers.
 Use `pkg/moon_lander.policy` for pure OPA Rego authorization gates powered by
 [rego.blood](https://github.com/moonrockz/rego.blood) with no host capabilities.
 For interrupt and termination handling use `pkg/moon_lander.process` with
@@ -42,7 +42,7 @@ the core and tasks packages. Only the process driver needs a Process grant.
 | [`moon_lander.logging`](pkg/moon_lander/logging) | `Logger.write`, `Logger.report`, `Event.all_properties` | [Capture a build event](examples/quickstart/logging.blood) |
 | [`moon_lander.eventing`](pkg/moon_lander/eventing) | `Reactor.new`, `Reactor.drive`, `Backoff.delay_ms` | [Fulfill an order](examples/quickstart/eventing.blood) or [replay payments](examples/receipts/main.blood) |
 | [`moon_lander.tasks`](pkg/moon_lander.tasks) | `supervise`, `run_workers`, `send`, `publish`, `publish_concurrent` | [Supervise workers](examples/jobs/supervised/main.blood), [share a ledger](examples/jobs/main.blood), [limit one subscriber](examples/builds/deadlines/main.blood) or [notify all concurrently](examples/builds/main.blood) |
-| [`moon_lander.actors`](pkg/moon_lander.actors) | `System.run`, `Pool.next`, `Schedule.exponential`, `gather` | [Route jobs to two workers](examples/workers/main.blood) |
+| [`moon_lander.actors`](pkg/moon_lander.actors) | `System.run_with`, `Ref.ask_within`, `retry`, `gather_cancellable` | [Route jobs](examples/workers/main.blood) or [recover a worker](examples/workers/resilient/main.blood) |
 
 Use `blood map 'moon_lander.*' --sig` from the workspace to browse the API.
 Narrow the pattern to a namespace such as `'moon_lander.configuration.*'`.
@@ -492,6 +492,20 @@ Worker 1: 40 ms
 Worker 2: 60 ms
 ```
 
+### Retry a read after a worker restart
+
+The [price lookup](examples/workers/resilient/main.blood) simulates a
+disconnection. The first read requests a restart. After the worker resets,
+the client retries that read once and asks for a second price.
+
+```sh
+blood_local run workers.resilient.main
+```
+
+```text
+Prices after recovery: 10, 20
+```
+
 ### Recover from a failed checkpoint save
 
 The [receipts app](examples/receipts/main.blood) processes two payments of
@@ -605,7 +619,7 @@ cd "$consumer"
 cat > package.blood <<'BLOOD'
 Package {
     name: "shipping"
-    version: "0.14.0"
+    version: "0.15.0"
     toolchain: "0.0.30"
     caps: []
 }
@@ -782,12 +796,51 @@ Observers for different workers can run concurrently.
   On normal client exit or a delivery error, remaining workers drain accepted
   messages and join before the run returns. Cancellation is cooperative.
 
+### Bound the queue and the caller’s wait
+
+`System.run` keeps unbounded mailboxes and disables restarts. To opt in,
+pass `PoolOptions` after the initial states in `system.run_with`. The
+[lookup example](examples/workers/resilient/main.blood) uses one waiting
+slot and one restart per worker.
+
+```blood
+let options = moon_lander.actors.PoolOptions { capacity: .Some(1), restarts: .Some(plan) }
+```
+
+A capacity of 1 to 65,535 counts waiting messages per worker. Zero fails
+before startup. When full, `send` waits for space and `try_send` returns
+`Full` immediately. Both consume the message even on failure.
+
+`ask_within(message, limit)` shares one `TimeLimit` across admission and
+reply. A timeout before admission leaves the queue unchanged. Accepted
+work can still complete after `TimedOut(limit)`. Its reply cannot reach
+another ask. Treat the outcome of a timed-out write as unknown.
+
+### Recover a worker or retry an operation
+
+Return `Next.Restart` to request recovery. The worker waits one scheduled
+delay, clones its original state and emits `Event.Restarted` with the same
+address and a one-based attempt. It resumes its queue without replaying the
+failed message. The triggering ask receives `DeliveryError.Restarted`.
+Without a remaining delay, the worker closes with `RestartLimit`.
+Applications with exhaustive matches should handle the new delivery,
+startup and lifecycle variants.
+
+Use `retry(plan, operation, retryable)` for operations safe to repeat.
+Attempt one runs immediately. Each retryable failure consumes one delay
+until success or exhaustion. The operation returns a typed result and
+cancellation interrupts the wait. Each call uses its own copy of the plan.
+
+### Schedule and gather work
+
 Use `Schedule.exponential(first, maximum, count)` with two checked
 `configuration.TimeLimit` values. `next_ms()` advances without sleeping.
 `wait_next()` waits for the same delay and preserves the step on cancellation.
 Both return `None` when exhausted. For independent work, `gather(count, width)`
 passes a zero-based index to each branch and returns results in input order.
-The width must be 1 through 64. The [integration test](examples/workers/main_tests.blood)
+Use `gather_cancellable` to stop assigning work on cancellation, join active
+branches and discard partial results. Branches must cooperate for a prompt exit.
+Both functions accept widths from 1 through 64. The [integration test](examples/workers/main_tests.blood)
 combines scheduled sends with concurrent asks.
 
 See [coverage and follow-up work](docs/coverage.md) for the exact suite cases

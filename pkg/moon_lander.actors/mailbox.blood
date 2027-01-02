@@ -1,10 +1,13 @@
 namespace moon_lander.actors
 
 @derive(Copy, Eq, Show)
-pub enum DeliveryError { Closed, NoReply, Cancelled }
+pub enum DeliveryError {
+    Closed, Full, NoReply, Cancelled, TimedOut(moon_lander.configuration.TimeLimit),
+    Restarted, RestartLimit,
+}
 
 @derive(Copy)
-pub enum Next<R> { Continue, Reply(R), Stop }
+pub enum Next<R> { Continue, Reply(R), Stop, Restart }
 
 priv enum Letter<M, R> {
     Tell(M),
@@ -29,16 +32,17 @@ priv fn closed() -> DeliveryError {
 }
 
 priv fn admit<M: std.Portable, R: std.Portable>(
-    actor: Ref<M, R>, move letter: Letter<M, R>,
+    actor: Ref<M, R>, move letter: Letter<M, R>, wait: bool,
 ) fails { DeliveryError } {
     if std.tasks.scope_cancelled() {
         discard(move letter)
         fail .Cancelled
     }
-    match move actor.inbox.send(move letter) {
+    let sent = if wait { actor.inbox.send(move letter) } else { actor.inbox.try_send(move letter) }
+    match move sent {
         .Ok => (),
         .Err(.Closed { item }) => { discard(move item); fail closed() },
-        .Err(.Full { item }) => { discard(move item); fail closed() },
+        .Err(.Full { item }) => { discard(move item); fail .Full },
     }
 }
 
@@ -46,7 +50,14 @@ priv fn admit<M: std.Portable, R: std.Portable>(
 pub fn Ref.send<M: std.Portable, R: std.Portable>(
     actor: Ref<M, R>, move message: M,
 ) fails { DeliveryError } {
-    admit(actor, .Tell(message))?
+    admit(actor, .Tell(message), true)?
+}
+
+/// Refuse immediately when no queue slot is available.
+pub fn Ref.try_send<M: std.Portable, R: std.Portable>(
+    actor: Ref<M, R>, move message: M,
+) fails { DeliveryError } {
+    admit(actor, .Tell(message), false)?
 }
 
 /// Each ask has its own reply channel. Abandoning it leaves accepted work intact.
@@ -55,9 +66,29 @@ pub fn Ref.ask<M: std.Portable, R: std.Portable>(
 ) -> R fails { DeliveryError } {
     let answers = std.sync.Channel.new<Result<R, DeliveryError>>(1)
     defer answers.release()
-    admit(actor, .Ask { message, reply: answers.sink() })?
+    admit(actor, .Ask { message, reply: answers.sink() }, true)?
     let result = answers.recv() catch { _ => fail closed() }
     result?
+}
+
+/// One child scope bounds admission and reply. The worker runs outside it.
+pub fn Ref.ask_within<M: std.Portable, R: std.Portable>(
+    actor: Ref<M, R>, move message: M, limit: moon_lander.configuration.TimeLimit,
+) -> R needs { std.tasks.Tasks } fails { DeliveryError } {
+    if std.tasks.scope_cancelled() { fail .Cancelled }
+    let (answer, expired) = scope {
+        let token = std.tasks.scope_token()
+        let timer = fork {
+            if token.wait_timeout(limit.milliseconds() * 1_000_000) { false }
+            else { token.cancel(); true }
+        }
+        let result = try actor.ask(move message)
+        token.cancel()
+        (result, timer.join_ok())
+    }
+    if std.tasks.scope_cancelled() { fail .Cancelled }
+    if expired { fail .TimedOut(limit) }
+    answer?
 }
 
 priv fn seal<M: std.Portable, R: std.Portable>(actor: Ref<M, R>) {
@@ -70,28 +101,56 @@ priv fn seal<M: std.Portable, R: std.Portable>(actor: Ref<M, R>) {
     }
 }
 
-priv fn serve<S: std.Storable, M: std.Storable + std.Portable, R: std.Portable>(
-    actor: Ref<M, R>, move state: S,
+priv fn wait_restart(mut remaining: Option<Schedule>) -> bool
+    needs { std.tasks.Tasks } fails { std.tasks.Cancelled } {
+    let .Some(plan) = remaining else { return false }
+    let cursor = plan
+    if cursor.wait_next()? is .None { return false }
+    remaining = .Some(cursor)
+    true
+}
+
+priv fn serve<S: std.Storable + std.Clone, M: std.Storable + std.Portable, R: std.Portable>(
+    actor: Ref<M, R>, initial: S, restarts: Option<Schedule>,
     handle: (mut S, move M) -> Next<R> from { handle },
-) -> End {
+    observe: (Event) -> () from { observe },
+) -> End needs { std.tasks.Tasks } {
     defer seal(actor)
+    let state = initial.clone()
+    let remaining = restarts
+    let attempt = 0u64
     loop {
         if std.tasks.scope_cancelled() { return .Cancelled }
         let letter = actor.inbox.recv() catch {
             std.sync.ChannelClosed {} => return if std.tasks.scope_cancelled() { .Cancelled } else { .Completed },
         }
-        match move letter {
-            .Tell(message) => {
-                if handle(mut state, move message) is .Stop { return .Completed }
-            },
-            .Ask { message, reply } => {
-                defer reply.release()
-                match move handle(mut state, move message) {
-                    .Reply(value) => { let _ = reply.send(.Ok(value)) },
-                    .Continue => { let _ = reply.send(.Err(.NoReply)) },
-                    .Stop => { actor.inbox.close(); return .Completed },
+        let (message, reply): (M, Option<std.sync.Sink<Result<R, DeliveryError>>>) = match move letter {
+            .Tell(message) => (message, .None),
+            .Ask { message, reply } => (message, .Some(reply)),
+        }
+        defer release_reply(move reply)
+        let result: Result<R, DeliveryError> = match move handle(mut state, move message) {
+            .Reply(value) => .Ok(value),
+            .Continue => .Err(.NoReply),
+            .Stop => { actor.inbox.close(); return .Completed },
+            .Restart => {
+                let available = wait_restart(mut remaining) catch { std.tasks.Cancelled {} => return .Cancelled }
+                if std.tasks.scope_cancelled() { return .Cancelled }
+                if !available {
+                    actor.inbox.close()
+                    if reply is .Some(sink) { let _ = sink.send(.Err(.RestartLimit)) }
+                    return .RestartLimit
                 }
+                state = initial.clone()
+                attempt = attempt + 1
+                observe(.Restarted { address: actor.address, attempt })
+                .Err(.Restarted)
             },
         }
+        if reply is .Some(sink) { let _ = sink.send(move result) }
     }
+}
+
+priv fn release_reply<R: std.Portable>(move reply: Option<std.sync.Sink<Result<R, DeliveryError>>>) {
+    match move reply { .Some(sink) => sink.release(), .None => () }
 }

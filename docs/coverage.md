@@ -1,4 +1,4 @@
-# Moon-Lander 0.14.0 coverage on Blood 0.0.30
+# Moon-Lander 0.15.0 coverage on Blood 0.0.30
 
 ## Verify the binding
 
@@ -40,6 +40,7 @@ Gherkin steps or establish parity with another language.
 | [Deadlines and cancellation](../pkg/moon_lander.tasks/exits_tests.blood) | `@case.j2.local-limit`, `@case.j2.call-limit`, `@case.j2.cancel-send` and `@case.j2.cancel-publish` in `messaging.feature` |
 | [Worker pools](../pkg/moon_lander.actors/system_tests.blood) | `@case.j2.counter`, `@case.j2.events` and `@case.j2.workers` in `messaging.feature` |
 | [Gather and schedules](../pkg/moon_lander.actors/scheduling_tests.blood) | `@case.j2.gather` and `@case.j2.schedule` in `messaging.feature` |
+| [Actor resilience](../pkg/moon_lander.actors/resilience_tests.blood) | `@case.resilience.full`, `@case.resilience.deadline`, `@case.resilience.restart`, `@case.resilience.retry` and `@case.resilience.gather` in `resilience.feature` |
 | [Retry delays](../pkg/moon_lander/eventing/backoff_tests.blood) | `@case.j2.retry` in `messaging.feature` |
 | [Hosted fulfillment](../pkg/moon_lander/eventing/reactor_tests.blood) | `@case.j2.shipment` in `messaging.feature` |
 | [Diagnostics](../pkg/moon_lander/diagnostics/diagnostics_tests.blood) | `@case.diagnostics.namespace` and `@case.diagnostics.invalid` in `observability.feature` |
@@ -74,7 +75,12 @@ progress. The schedule case checks the exact sequence without relying on
 wall-clock timing. Separate tests cover cancellation, client failure,
 stopped mailboxes, missing replies and fresh addresses across runs.
 
-All 77 required cases in the pinned suite pass. The shipment test checks
+The [resilient lookup](../examples/workers/resilient/main.blood) exercises a
+one-slot queue and retries a read only after a confirmed restart. Latches
+keep a handler busy to test both admission and reply deadlines. Other tests
+cancel blocked sends, recovery delays, retry waits and active gathers.
+
+All 82 required cases in the pinned suite pass. The shipment test checks
 the checkpoint after the wake and again when the host reports it has stopped.
 Additional [replay tests](../pkg/moon_lander/eventing/replay_tests.blood)
 cover non-contiguous positions, restart after a failed save, malformed
@@ -157,10 +163,12 @@ Concurrent publication uses one scoped task per subscriber. Local deadlines
 and cancellation that bypasses aggregation apply to ordered `tasks.publish`.
 
 Actors run locally with the native pool. Inline schedulers cannot run the
-client and workers concurrently. Mailboxes are unbounded and scoped to
-one run. There is no backpressure, worker replacement or remote transport.
-An ask has no built-in deadline. Gather finishes all indices even when
-the enclosing scope is cancelled.
+client and workers concurrently. Mailboxes are scoped to one run. Capacity and
+restart schedules are optional. Recovery handles explicit `Next.Restart`
+requests and resets in-memory state. Runtime traps, process failures and
+remote transport remain outside this model. Ask deadlines are cooperative
+and can leave accepted work in progress. The original `gather` completes
+all indices. `gather_cancellable` joins active branches before returning.
 
 Reactors drain synchronously. There is no background polling or built-in
 durable store. The application supplies stable IDs, ordered reads, storage
@@ -173,5 +181,5 @@ only. RDF and graph traversal belong to the consuming product.
 ## Follow-up work
 
 1. Exercise a real Mission Control adapter in its own repository.
-2. Exercise bounded actor mailboxes, backpressure and request deadlines.
+2. Measure contention and memory use under sustained mailbox pressure.
 3. Exercise recovery against a durable checkpoint store across process restarts.

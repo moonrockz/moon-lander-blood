@@ -15,6 +15,7 @@ COMPLETE = {
     "@case.host.": "hosting",
     "@case.services.": "services",
     "@case.supervision.": "tasks",
+    "@case.resilience.": "actors",
     "@case.process.": "process",
     "@case.config.": "configuration",
     "@case.layers.": "configuration",

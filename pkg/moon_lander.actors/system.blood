@@ -1,10 +1,21 @@
 namespace moon_lander.actors
 
 @derive(Copy, Eq, Show)
-pub enum End { Completed, Cancelled }
+pub enum End { Completed, Cancelled, RestartLimit }
 
 @derive(Copy, Eq, Show)
-pub enum Event { Started(u64), Ended { address: u64, reason: End } }
+pub enum Event {
+    Started(u64),
+    Restarted { address: u64, attempt: u64 },
+    Ended { address: u64, reason: End },
+}
+
+/// Capacity counts waiting messages. Each worker gets its own restart cursor.
+@derive(Copy)
+pub struct PoolOptions {
+    pub capacity: Option<u16> = .None
+    pub restarts: Option<Schedule> = .None
+}
 
 /// Allocates non-repeating addresses across runs in this system.
 pub struct System { priv next: std.sync.Mutex<u64> }
@@ -29,7 +40,7 @@ pub fn Pool.next<M: std.Portable, R: std.Portable>(pool: Pool<M, R>) -> view Ref
 }
 
 @derive(Copy, Eq, Show)
-pub enum StartError { EmptyPool, AddressSpaceExhausted }
+pub enum StartError { EmptyPool, InvalidCapacity, AddressSpaceExhausted }
 
 priv fn release<M: std.Storable + std.Portable, R: std.Storable + std.Portable>(move pool: Pool<M, R>) {
     let _ = pool.cursor.into_inner()
@@ -56,7 +67,21 @@ pub fn System.run<
     observe: (Event) -> () from { observe },
     body: (Pool<M, R>) -> Result<A, DeliveryError> from { body },
 ) -> A needs { std.tasks.Tasks } fails { StartError, DeliveryError } {
+    system.run_with<S, M, R, A>(states, .{}, handle, observe, body)?
+}
+
+/// Choose bounded delivery and recovery independently for this run.
+pub fn System.run_with<
+    S: std.Storable + std.Shareable + std.Clone,
+    M: std.Storable + std.Portable, R: std.Storable + std.Portable, A: std.Storable + std.Portable,
+>(
+    system: System, states: [S], options: PoolOptions,
+    handle: (mut S, move M) -> Next<R> from { handle },
+    observe: (Event) -> () from { observe },
+    body: (Pool<M, R>) -> Result<A, DeliveryError> from { body },
+) -> A needs { std.tasks.Tasks } fails { StartError, DeliveryError } {
     if states.is_empty() { fail .EmptyPool }
+    if options.capacity == .Some(0) { fail .InvalidCapacity }
     let reserved: Option<u64> = system.next.with { next =>
         if states.len() > std.u64.MAX - next { return .None }
         let base = next
@@ -66,18 +91,21 @@ pub fn System.run<
     let .Some(first) = reserved else { fail .AddressSpaceExhausted }
     let pool = Pool<M, R> { members: [], cursor: std.sync.Mutex.new(0u64) }
     for i in 0..states.len() {
-        let inbox = std.sync.Channel.unbounded<Letter<M, R>>()
+        let inbox = match options.capacity {
+            .Some(size) => std.sync.Channel.new<Letter<M, R>>(size.to_u64()),
+            .None => std.sync.Channel.unbounded<Letter<M, R>>(),
+        }
         pool.members.push_linear(Ref { address: first + i, inbox })
     }
     defer release(move pool)
-    drive(pool, states, handle, observe, body)?
+    drive(pool, states, options.restarts, handle, observe, body)?
 }
 
 priv fn drive<
     S: std.Storable + std.Shareable + std.Clone,
     M: std.Storable + std.Portable, R: std.Storable + std.Portable, A: std.Storable + std.Portable,
 >(
-    pool: Pool<M, R>, states: [S],
+    pool: Pool<M, R>, states: [S], restarts: Option<Schedule>,
     handle: (mut S, move M) -> Next<R> from { handle },
     observe: (Event) -> () from { observe },
     body: (Pool<M, R>) -> Result<A, DeliveryError> from { body },
@@ -89,7 +117,7 @@ priv fn drive<
             let job = fork {
                 let address = pool.members[i].address
                 observe(.Started(address))
-                let reason = serve(pool.members[i], states[i].clone(), handle)
+                let reason = serve(pool.members[i], states[i], restarts, handle, observe)
                 observe(.Ended { address, reason })
             }
             jobs.push_linear(move job)

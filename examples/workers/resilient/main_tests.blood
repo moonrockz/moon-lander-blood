@@ -1,0 +1,10 @@
+namespace workers.resilient
+
+@timeout(ms: 8000)
+test "the disconnected worker recovers and serves both reads" {
+    provide { std.sys.Stdio.Capture } {
+        assert main() == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "Prices after recovery: 10, 20\n"
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}

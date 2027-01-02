@@ -182,6 +182,7 @@ jobs:
           rev="$(git rev-parse HEAD)"
           consumer="$(mktemp -d)"
           cp examples/workers/{main,main_tests}.blood "$consumer/"
+          cp -R examples/workers/resilient "$consumer/"
           cd "$consumer"
           printf '%s\n' 'Package { name: "workers", caps: [.Scheduler, .Stdio] }' > package.blood
           # Allow the fetched actors package to resolve its sibling from this local Git checkout.
@@ -193,6 +194,11 @@ jobs:
           blood --frozen build workers.main --release -o "$RUNNER_TEMP/workers"
           "$RUNNER_TEMP/workers" > actual.txt
           printf '%s\n' 'Worker 1: 40 ms' 'Worker 2: 60 ms' | diff -u - actual.txt
+          blood --frozen build workers.resilient.main --release -o "$RUNNER_TEMP/resilient"
+          for width in 1 4; do
+            BLOOD_THREADS="$width" "$RUNNER_TEMP/resilient" > actual.txt
+            echo 'Prices after recovery: 10, 20' | diff -u - actual.txt
+          done
 
       - name: Check a standalone policy consumer without host grants
         shell: bash
