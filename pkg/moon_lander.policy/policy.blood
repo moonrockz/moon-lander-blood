@@ -7,6 +7,7 @@ pub enum Error {
     InvalidQuery(str)
     InvalidData(str)
     BudgetExceeded(u64)
+    UnmockedBuiltin(str)
     Evaluation(str)
 }
 
@@ -17,6 +18,7 @@ pub fn Error.message(error: Error) -> str {
         .InvalidQuery(reason) => "Invalid Rego query: $reason",
         .InvalidData(reason) => "Invalid Rego base data: $reason",
         .BudgetExceeded(budget) => "Rego policy evaluation exceeded its step budget ($budget).",
+        .UnmockedBuiltin(name) => "Rego policy called unprovided custom built-in '$name'.",
         .Evaluation(reason) => "Rego policy evaluation failed: $reason",
     }
 }
@@ -36,11 +38,49 @@ pub fn from_error(error: Error) -> moon_lander.diagnostics.Diagnostic {
         .InvalidQuery(_) => "policy.query",
         .InvalidData(_) => "policy.data",
         .BudgetExceeded(_) => "policy.budget",
+        .UnmockedBuiltin(_) => "policy.builtin",
         .Evaluation(_) => "policy.evaluation",
     }
     moon_lander.diagnostics.Diagnostic {
         code: checked_code(raw_code),
         message: error.message(),
+    }
+}
+
+/// Host-provided custom built-in functions for compiled Rego gates.
+/// Receives the registered built-in name (such as `"inventory.lookup"` or `"http.send"`)
+/// and its evaluated JSON arguments. Return `.None` for undefined, `.Some(value)` for a
+/// JSON result, `fail .Evaluation(reason)` for a built-in runtime error (undefined unless
+/// `Options.strict_builtin_errors` is true), or `fail .UnmockedBuiltin(name)` for unknown names.
+pub service CustomBuiltins {
+    fn call(name: str, args: Vec<std.json.Value>) -> Option<std.json.Value> fails { Error };
+}
+
+/// Default layer rejecting custom built-in calls when no host provider is supplied.
+pub layer CustomBuiltins.Disabled: CustomBuiltins {
+    fn call(name: str, _args: Vec<std.json.Value>) -> Option<std.json.Value> fails { Error } {
+        fail .UnmockedBuiltin(name.clone())
+    }
+}
+
+priv layer RegoBuiltins: rego.CustomBuiltins needs { CustomBuiltins } {
+    fn call(name: str, args: Vec<std.json.Value>) -> Option<std.json.Value> fails { rego.Error } {
+        CustomBuiltins.call(name, args) catch {
+            Error.UnmockedBuiltin(missing) => fail rego.Error.UnmockedBuiltin(missing.clone()),
+            Error.BudgetExceeded(_) => fail rego.Error.Limit,
+            Error.Evaluation(reason) => fail rego.Error.Evaluation {
+                code: "eval_builtin_error",
+                message: reason.clone(),
+                module_index: 0,
+                line: 0,
+            },
+            other => fail rego.Error.Evaluation {
+                code: "eval_builtin_error",
+                message: other.message(),
+                module_index: 0,
+                line: 0,
+            },
+        }
     }
 }
 
@@ -100,6 +140,7 @@ priv fn map_eval_error(error: rego.Error, budget: u64) -> Error {
         .UnknownRule(name) => .InvalidQuery("unknown rule '$name'"),
         .Invalid { line, message } => .InvalidQuery("line $line: $message"),
         .InvalidData => .InvalidData("base data must be a JSON object"),
+        .UnmockedBuiltin(name) => .UnmockedBuiltin(name.clone()),
         other => .Evaluation("$other"),
     }
 }
@@ -120,6 +161,18 @@ pub fn Gate.compile(source: str, allow_query: str) -> Gate fails { Error } {
 
 /// Compile one or more Rego policy modules together and select the boolean allow query path.
 pub fn Gate.compile_modules(sources: [str], allow_query: str) -> Gate fails { Error } {
+    Gate.compile_modules_with_builtins(sources, allow_query, Map.new())?
+}
+
+/// Compile one Rego policy module with host-provided custom built-in declarations (`name -> arity`).
+pub fn Gate.compile_with_builtins(source: str, allow_query: str, builtins: Map<str, u64>) -> Gate fails { Error } {
+    Gate.compile_modules_with_builtins([source.clone()], allow_query, builtins)?
+}
+
+/// Compile one or more Rego policy modules together with host-provided custom built-in
+/// declarations (`name -> arity`, arities `0..=16`). Evaluate with `evaluate_with_builtins`,
+/// `check_with_builtins`, `query_with_builtins`, `enforce_with_builtins`, or `authorize_with_builtins`.
+pub fn Gate.compile_modules_with_builtins(sources: [str], allow_query: str, builtins: Map<str, u64>) -> Gate fails { Error } {
     validate_query(allow_query)?
     if sources.is_empty() {
         fail .InvalidPolicy { line: 1, message: "expected at least one Rego module" }
@@ -131,8 +184,14 @@ pub fn Gate.compile_modules(sources: [str], allow_query: str) -> Gate fails { Er
         }
         list.push(src.clone())
     }
-    let compiled = rego.compile_modules(list) catch {
-        err => fail map_compile_error(err),
+    let compiled = if builtins.is_empty() {
+        rego.compile_modules(list) catch {
+            err => fail map_compile_error(err),
+        }
+    } else {
+        rego.compile_modules_with_builtins(list, builtins) catch {
+            err => fail map_compile_error(err),
+        }
     }
     Gate {
         compiled,
@@ -200,16 +259,26 @@ priv fn collect_reasons(value: std.json.Value, mut reasons: Vec<str>) {
 /// Evaluate the gate against a JSON input value.
 /// Missing or `false` allow results produce `allowed: false`; non-boolean results fail evaluation.
 pub fn Gate.evaluate(gate: Gate, input: std.json.Value) -> Decision fails { Error } {
+    provide { CustomBuiltins.Disabled } {
+        gate.evaluate_with_builtins(input)?
+    }
+}
+
+/// Evaluate the gate against a JSON input value using the active `CustomBuiltins` layer.
+/// Missing or `false` allow results produce `allowed: false`; non-boolean results fail evaluation.
+pub fn Gate.evaluate_with_builtins(gate: Gate, input: std.json.Value) -> Decision needs { CustomBuiltins } fails { Error } {
     let opts = to_rego_options(gate.options)
     let input_opt: Option<std.json.Value> = .Some(input.clone())
-    let allow_report = rego.evaluate_with_diagnostics(
-        gate.compiled,
-        gate.allow_query,
-        input_opt,
-        gate.data,
-        opts,
-    ) catch {
-        err => fail map_eval_error(err, gate.options.budget),
+    let allow_report = provide { RegoBuiltins } {
+        rego.evaluate_with_builtins(
+            gate.compiled,
+            gate.allow_query,
+            input_opt,
+            gate.data,
+            opts,
+        ) catch {
+            err => fail map_eval_error(err, gate.options.budget),
+        }
     }
 
     let diagnostics: Vec<str> = []
@@ -227,14 +296,16 @@ pub fn Gate.evaluate(gate: Gate, input: std.json.Value) -> Decision fails { Erro
 
     let reasons: Vec<str> = []
     if !allowed && gate.deny_query is .Some(deny_query) {
-        let deny_report = rego.evaluate_with_diagnostics(
-            gate.compiled,
-            deny_query,
-            input_opt,
-            gate.data,
-            opts,
-        ) catch {
-            err => fail map_eval_error(err, gate.options.budget),
+        let deny_report = provide { RegoBuiltins } {
+            rego.evaluate_with_builtins(
+                gate.compiled,
+                deny_query,
+                input_opt,
+                gate.data,
+                opts,
+            ) catch {
+                err => fail map_eval_error(err, gate.options.budget),
+            }
         }
         for note in deny_report.diagnostics {
             if note.kind == .Print {
@@ -251,33 +322,57 @@ pub fn Gate.evaluate(gate: Gate, input: std.json.Value) -> Decision fails { Erro
 
 /// Encode a typed JSON-serializable input and evaluate the gate against it.
 pub fn Gate.check<T: std.Json>(gate: Gate, input: T) -> Decision fails { Error } {
+    provide { CustomBuiltins.Disabled } {
+        gate.check_with_builtins(input)?
+    }
+}
+
+/// Encode a typed JSON-serializable input and evaluate the gate using the active `CustomBuiltins` layer.
+pub fn Gate.check_with_builtins<T: std.Json>(gate: Gate, input: T) -> Decision needs { CustomBuiltins } fails { Error } {
     let encoded = std.json.encode(input)
     let value = std.json.decode<std.json.Value>(encoded) catch {
         std.json.Bad { at, expected, .. } =>
             fail .Evaluation("failed to encode input at byte $at, expected $expected"),
     }
-    gate.evaluate(value)?
+    gate.evaluate_with_builtins(value)?
 }
 
 /// Evaluate an arbitrary Rego query against the gate's policy and base data.
 pub fn Gate.query(gate: Gate, query: str, input: std.json.Value) -> Option<std.json.Value> fails { Error } {
+    provide { CustomBuiltins.Disabled } {
+        gate.query_with_builtins(query, input)?
+    }
+}
+
+/// Evaluate an arbitrary Rego query against the gate's policy and base data using `CustomBuiltins`.
+pub fn Gate.query_with_builtins(gate: Gate, query: str, input: std.json.Value) -> Option<std.json.Value> needs { CustomBuiltins } fails { Error } {
     validate_query(query)?
     let opts = to_rego_options(gate.options)
-    rego.evaluate_with_options(
-        gate.compiled,
-        query.trim(),
-        .Some(input.clone()),
-        gate.data,
-        opts,
-    ) catch {
-        err => fail map_eval_error(err, gate.options.budget),
+    let report = provide { RegoBuiltins } {
+        rego.evaluate_with_builtins(
+            gate.compiled,
+            query.trim(),
+            .Some(input.clone()),
+            gate.data,
+            opts,
+        ) catch {
+            err => fail map_eval_error(err, gate.options.budget),
+        }
     }
+    report.value
 }
 
 /// Evaluate the gate for use inside a `moon_lander.mediator.Middleware.before` hook.
 /// Accepts any `std.Json` input and fails closed on both policy denials and evaluation errors.
 pub fn Gate.enforce<T: std.Json>(gate: Gate, input: T, fallback: str) -> Option<moon_lander.mediator.Rejected> {
-    let decision = gate.check(input) catch {
+    provide { CustomBuiltins.Disabled } {
+        gate.enforce_with_builtins(input, fallback)
+    }
+}
+
+/// Evaluate the gate using `CustomBuiltins`, failing closed on both policy denials and evaluation errors.
+pub fn Gate.enforce_with_builtins<T: std.Json>(gate: Gate, input: T, fallback: str) -> Option<moon_lander.mediator.Rejected> needs { CustomBuiltins } {
+    let decision = gate.check_with_builtins(input) catch {
         err => return .Some(moon_lander.mediator.Rejected { reason: err.message() }),
     }
     decision.rejection(fallback)
@@ -294,6 +389,23 @@ pub fn authorize<C: ?Discard, Q: ?Discard, R: std.Storable>(
     handle: (C, Q) -> R from { handle } fails E,
 ) -> R fails { moon_lander.mediator.Rejected, Error, E } {
     let decision = gate.evaluate(input)?
+    if decision.rejection("denied by policy") is .Some(rejection) {
+        fail rejection
+    }
+    moon_lander.mediator.send(context, request, layers, handle)?
+}
+
+/// Check a Rego gate using the active `CustomBuiltins` layer before dispatching through `moon_lander.mediator.send`.
+/// Denials fail with `Rejected`; policy evaluation errors fail with `Error` before the handler runs.
+pub fn authorize_with_builtins<C: ?Discard, Q: ?Discard, R: std.Storable>(
+    gate: Gate,
+    context: C,
+    request: Q,
+    input: std.json.Value,
+    layers: [moon_lander.mediator.Middleware<C, Q, R>],
+    handle: (C, Q) -> R from { handle } fails E,
+) -> R needs { CustomBuiltins } fails { moon_lander.mediator.Rejected, Error, E } {
+    let decision = gate.evaluate_with_builtins(input)?
     if decision.rejection("denied by policy") is .Some(rejection) {
         fail rejection
     }

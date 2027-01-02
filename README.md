@@ -609,6 +609,11 @@ blood_local pkg add "$url" --rev "$rev" --path pkg/moon_lander.policy
 
 - Use `Gate.compile` or `Gate.compile_modules` with `.with_data_json` and
   `.with_deny_query` to prepare a reusable policy once per host run.
+- Register host-backed built-in functions with `Gate.compile_with_builtins` or
+  `Gate.compile_modules_with_builtins`, supply a `CustomBuiltins` layer, and
+  evaluate with `Gate.evaluate_with_builtins`, `Gate.check_with_builtins`,
+  `Gate.query_with_builtins`, `Gate.enforce_with_builtins`, or
+  `authorize_with_builtins`.
 - Use `Gate.enforce` inside `Middleware.before` to fail closed on denials and
   evaluation errors, or call `authorize` to handle `mediator.Rejected` and
   `policy.Error` separately.

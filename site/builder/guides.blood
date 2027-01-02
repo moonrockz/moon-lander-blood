@@ -127,6 +127,8 @@ priv fn policy_guide(mut v: web.View<()>, source: str) {
     snippet(mut v, "gate/main.blood", source)
     v.h2 { v => v.text("Separate denials from policy errors") }
     v.p { v => v.text("Use Gate.enforce inside Middleware.before when both denials and policy errors should reject the request. Use authorize when callers need distinct mediator.Rejected and policy.Error failures, and map policy failures with from_error to checked policy.* diagnostics.") }
+    v.h2 { v => v.text("Provide host custom built-ins") }
+    v.p { v => v.text("Register host functions with Gate.compile_with_builtins or Gate.compile_modules_with_builtins, implement a moon_lander.policy.CustomBuiltins layer in your host application, and evaluate with Gate.evaluate_with_builtins, Gate.check_with_builtins, Gate.enforce_with_builtins or authorize_with_builtins. The policy package itself remains capability-free.") }
     v.link(guide_url(.Mediator)) { v => v.text("Dispatch requests through the mediator →") }
 }
 

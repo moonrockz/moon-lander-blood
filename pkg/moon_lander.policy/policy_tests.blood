@@ -226,6 +226,126 @@ test "errors map cleanly to checked diagnostics codes and reject malformed input
 
     let d5 = from_error(.BudgetExceeded(42))
     assert d5.code.text() == "policy.budget"
+    let d6 = from_error(.UnmockedBuiltin("inventory.lookup"))
+    assert d6.code.text() == "policy.builtin"
     let prefix = moon_lander.diagnostics.Code.parse("policy")?
     assert d5.code.matches(prefix)
+    assert d6.code.matches(prefix)
+}
+
+priv layer TestBuiltins(default_zone: str): CustomBuiltins {
+    fn call(name: str, args: Vec<std.json.Value>) -> Option<std.json.Value> fails { Error } {
+        match name {
+            "env.zone" => .Some(std.json.Value.Str { value: default_zone.clone() }),
+            "inventory.stock" => {
+                let sku = args[0].as_str() ?? return .None
+                if sku == "broken" { fail .Evaluation("inventory backend unavailable") }
+                if sku == "missing" { return .None }
+                let count = if sku == "widget" { 5i64 } else { 0i64 }
+                .Some(std.json.Value.from_i64(count))
+            },
+            _ => fail .UnmockedBuiltin(name.clone()),
+        }
+    }
+}
+
+@derive(std.Json)
+priv struct OrderRequest {
+    sku: str
+}
+
+test "custom built-ins evaluate through Gate, enforce_with_builtins and authorize_with_builtins" {
+    let builtins: Map<str, u64> = Map.new()
+    builtins.insert("env.zone", 0)
+    builtins.insert("inventory.stock", 1)
+
+    let helper = r#"package shop.helpers
+in_stock(sku) if {
+    inventory.stock(sku) > 0
+}
+"#
+    let main_policy = r#"package shop.gate
+import data.shop.helpers
+default allow := false
+
+allow if {
+    env.zone() == "us"
+    helpers.in_stock(input.sku)
+    print("approved", input.sku)
+}
+
+deny contains sprintf("out of stock in %s", [env.zone()]) if {
+    not allow
+}
+"#
+
+    let gate = Gate.compile_modules_with_builtins([helper, main_policy], "data.shop.gate.allow", builtins)?
+        .with_deny_query("data.shop.gate.deny")?
+
+    provide { TestBuiltins("us") } {
+        let ok = gate.check_with_builtins(OrderRequest { sku: "widget" })?
+        assert ok.allowed
+        assert ok.diagnostics == ["approved widget"]
+
+        let empty = gate.check_with_builtins(OrderRequest { sku: "empty" })?
+        assert !empty.allowed
+        assert empty.reasons == ["out of stock in us"]
+
+        // Undefined return cleanly denies instead of failing
+        let missing = gate.check_with_builtins(OrderRequest { sku: "missing" })?
+        assert !missing.allowed
+
+        // Ad-hoc query calling custom built-in
+        let stock = gate.query_with_builtins(
+            "inventory.stock(input.sku)",
+            std.json.decode<std.json.Value>(r#"{"sku":"widget"}"#)?,
+        )?
+        assert stock == .Some(std.json.Value.from_i64(5))
+
+        // enforce_with_builtins returns None on allow and Rejected on deny
+        assert gate.enforce_with_builtins(OrderRequest { sku: "widget" }, "denied").is_none()
+        assert gate.enforce_with_builtins(OrderRequest { sku: "empty" }, "denied") == .Some(moon_lander.mediator.Rejected {
+            reason: "out of stock in us",
+        })
+
+        // authorize_with_builtins runs mediator layers on allow and rejects on deny
+        let audit: moon_lander.mediator.Middleware<(), str, str> = .{
+            after: .Some({ _, _, reply => reply.push(" [ok]") })
+        }
+        let widget_input = std.json.decode<std.json.Value>(r#"{"sku":"widget"}"#)?
+        let out = authorize_with_builtins(gate, (), "ship", widget_input, [audit]) { _, cmd => "exec:$cmd" }?
+        assert out == "exec:ship [ok]"
+
+        let empty_input = std.json.decode<std.json.Value>(r#"{"sku":"empty"}"#)?
+        let saw_rejected = false
+        let _ = authorize_with_builtins(gate, (), "ship", empty_input, [audit]) { _, cmd => "exec:$cmd" } catch {
+            moon_lander.mediator.Rejected { reason } => {
+                assert reason == "out of stock in us"
+                saw_rejected = true
+                ""
+            },
+            _ => { assert false; "" },
+        }
+        assert saw_rejected
+    }
+
+    // Error.Evaluation becomes undefined in default mode, and surfaces in strict mode
+    let strict_gate = Gate.compile_with_builtins(
+        "package s\nallow if { inventory.stock(input.sku) > 0 }\n",
+        "data.s.allow",
+        builtins,
+    )?.with_options(Options { strict_builtin_errors: true })
+    provide { TestBuiltins("us") } {
+        let soft = gate.check_with_builtins(OrderRequest { sku: "broken" })?
+        assert !soft.allowed
+        let strict = try strict_gate.check_with_builtins(OrderRequest { sku: "broken" })
+        assert strict is .Err(.Evaluation(_))
+        // enforce_with_builtins fails closed on strict errors
+        let closed = strict_gate.enforce_with_builtins(OrderRequest { sku: "broken" }, "denied")
+        assert closed is .Some(moon_lander.mediator.Rejected { .. })
+    }
+
+    // Without a provider, calling a custom built-in returns Error.UnmockedBuiltin
+    let unmocked = try gate.check(OrderRequest { sku: "widget" })
+    assert unmocked == .Err(.UnmockedBuiltin("env.zone"))
 }
