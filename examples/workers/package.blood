@@ -1,6 +1,6 @@
 Package {
     name: "workers"
-    version: "0.9.0"
+    version: "0.10.0"
     entry: "workers.main"
     caps: [.Scheduler, .Stdio]
     deps: [

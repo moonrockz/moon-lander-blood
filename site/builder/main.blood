@@ -4,10 +4,10 @@ priv fn base() -> str { "/moon-lander-blood" }
 priv fn repo() -> str { "https://github.com/moonrockz/moon-lander-blood" }
 
 @derive(Copy, Eq)
-priv enum Page { Overview, Quickstart, Reference, Hosting, Configuration, Mediator, Diagnostics, Logging, Tasks, Actors, Coverage }
+priv enum Page { Overview, Quickstart, Reference, Hosting, Configuration, Mediator, Diagnostics, Logging, Tasks, Actors, Eventing, Coverage }
 
 priv fn navigation() -> Vec<Page> { [Page.Overview, .Quickstart, .Reference, .Coverage] }
-priv fn capabilities() -> Vec<Page> { [Page.Hosting, .Configuration, .Mediator, .Diagnostics, .Logging, .Tasks, .Actors] }
+priv fn capabilities() -> Vec<Page> { [Page.Hosting, .Configuration, .Mediator, .Diagnostics, .Logging, .Tasks, .Actors, .Eventing] }
 
 priv fn module_name(page: Page) -> str { "moon_lander.${std.text.ascii_lower_str(page_name(page))}" }
 priv fn guide_url(page: Page) -> str { "${base()}${page.route()}" }
@@ -17,7 +17,7 @@ priv fn Page.route(page: Page) -> str {
     match page {
         .Overview => "/", .Quickstart => "/quickstart/", .Reference => "/api/",
         .Hosting => "/hosting/", .Configuration => "/configuration/", .Mediator => "/mediator/",
-        .Diagnostics => "/diagnostics/", .Logging => "/logging/", .Tasks => "/tasks/", .Actors => "/actors/", .Coverage => "/coverage/",
+        .Diagnostics => "/diagnostics/", .Logging => "/logging/", .Tasks => "/tasks/", .Actors => "/actors/", .Eventing => "/eventing/", .Coverage => "/coverage/",
     }
 }
 
@@ -25,7 +25,7 @@ priv fn page_name(page: Page) -> str {
     match page {
         .Overview => "Overview", .Quickstart => "Quickstart", .Reference => "API reference",
         .Hosting => "Hosting", .Configuration => "Configuration", .Mediator => "Mediator",
-        .Diagnostics => "Diagnostics", .Logging => "Logging", .Tasks => "Tasks", .Actors => "Actors", .Coverage => "Coverage",
+        .Diagnostics => "Diagnostics", .Logging => "Logging", .Tasks => "Tasks", .Actors => "Actors", .Eventing => "Eventing", .Coverage => "Coverage",
     }
 }
 
@@ -39,9 +39,10 @@ priv fn description(page: Page) -> str {
         .Mediator => "Send a request to one handler or publish a notification to subscribers in order.",
         .Diagnostics => "Match checked codes and trace configuration failures to the fields and sources involved.",
         .Logging => "Capture typed values, render templates and send structured events to your own sink.",
+        .Eventing => "React to committed events, preserve their cause and correlation, and resume from a saved checkpoint.",
         .Actors => "Send typed messages to stateful workers, schedule deliveries and gather results in order.",
         .Tasks => "Set handler deadlines, cancel ordered work or publish concurrently with Blood’s task scheduler.",
-        .Coverage => "See which portable Moon-Lander scenarios the Blood binding passes and which capabilities are still missing.",
+        .Coverage => "Explore the suite cases verified on Blood and the limits of this binding.",
     }
 }
 
@@ -108,6 +109,7 @@ priv fn capability_icon(mut v: web.View<()>, page: Page) {
         .Mediator => "M3 6h3c5 0 7 12 12 12h3m-3-3 3 3-3 3M3 18h3q2 0 4-3m4-6q2-3 4-3h3m-3-3 3 3-3 3",
         .Diagnostics => "M18 18l4 4M20 11a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM11 6v6m0 3v.2",
         .Logging => "M3 5h2m4 0h12M3 12h2m4 0h12M3 19h2m4 0h8",
+        .Eventing => "M5 7v10M2 4a3 3 0 1 0 6 0 3 3 0 1 0-6 0M2 20a3 3 0 1 0 6 0 3 3 0 1 0-6 0M8 4h11m-8 8 3 3 7-7M8 20h11",
         .Actors => "M9 5a3 3 0 1 0 6 0 3 3 0 1 0-6 0M2 18a3 3 0 1 0 6 0 3 3 0 1 0-6 0m14 0a3 3 0 1 0 6 0 3 3 0 1 0-6 0M10.5 8l-4 7m7-7 4 7M8 18h8",
         .Tasks => "M3 9h5v6H3zM16 3h5v5h-5zM16 16h5v5h-5zM8 12h4m4-6.5h-4v13h4",
         _ => "",
@@ -129,7 +131,7 @@ priv fn overview(mut v: web.View<()>) {
     v.section(class: "sky") { v =>
         v.div(class: "wrap hero") { v =>
             v.div(class: "intro") { v =>
-                v.cls_text("p", "eyebrow", "Moonrockz  /  v0.9.0")
+                v.cls_text("p", "eyebrow", "Moonrockz  /  v0.10.0")
                 v.h1 { v =>
                     v.text("Moon-Lander ")
                     v.cls_text("span", "accent", "for Blood")

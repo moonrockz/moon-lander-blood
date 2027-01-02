@@ -1,0 +1,29 @@
+namespace quickstart
+
+priv struct Shipping {
+    priv shipped: u64 = 0
+    priv links: Vec<moon_lander.eventing.Link> = []
+    priv saved: u64 = 0
+}
+
+test "a reactor can run without a scheduler or filesystem" {
+    let worker = moon_lander.eventing.Reactor.new(Shipping {}, 0)
+    let result = worker.drive<Shipping, u64, str>(
+        .Start,
+        { _, after =>
+            if after > 0 { return .Ok(.None) }
+            .Ok(.Some(.{ position: 1, id: "order-9", correlation: .Some("checkout-7"), payload: 7 }))
+        },
+        { shipments, items, move link =>
+            if items == 0 { return .Err("empty order") }
+            shipments.shipped = shipments.shipped + items
+            shipments.links.push(move link)
+            .Ok(())
+        },
+        { shipments, position => shipments.saved = position; .Ok(()) },
+    )
+    assert result is .Ok && worker.checkpoint() == 1
+    assert worker.context.shipped == 7 && worker.context.saved == 1
+    assert worker.context.links[0].cause == "order-9"
+    assert worker.context.links[0].correlation == .Some("checkout-7")
+}

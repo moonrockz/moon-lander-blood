@@ -1,0 +1,62 @@
+namespace moon_lander.eventing
+
+priv struct Shipment { priv items: u64, priv link: Link }
+
+priv struct Shop {
+    priv orders: Vec<Record<u64>> = []
+    priv shipments: Vec<Shipment> = []
+    priv saved: Vec<u64> = []
+    priv stopped_at: Option<u64> = .None
+}
+
+priv fn fulfill(mut reactor: Reactor<Shop>, signal: Signal) -> Result<(), moon_lander.hosting.HostError> {
+    let result = reactor.drive<Shop, u64, str>(
+        signal,
+        { shop, after =>
+            if after == shop.orders.len() { return .Ok(.None) }
+            .Ok(.Some(shop.orders[after].clone()))
+        },
+        { shop, items, move link =>
+            shop.shipments.push(Shipment { items, link })
+            .Ok(())
+        },
+        { shop, position =>
+            shop.saved.push(position)
+            .Ok(())
+        },
+    )
+    if result is .Err { return .Err(.Application("Fulfillment failed")) }
+    .Ok(())
+}
+
+test "@case.j2.shipment A hosted reactor fulfills a correlated order" {
+    let host = moon_lander.hosting.Host.new<()>()
+    host.add("fulfillment", (), [.Start, .Stop])?
+    let out = host.run<(), Reactor<Shop>>(
+        { => .Ok(Reactor.new(Shop {}, 0)) },
+        { run, event =>
+            if event == .Stopped && run.services.phase() == .Stopped {
+                let count = run.services.context.saved.len()
+                if count > 0 { run.services.context.stopped_at = .Some(run.services.context.saved[count - 1]) }
+            }
+        },
+        { run, _, phase => fulfill(mut run.services, if phase == .Start { .Start } else { .Stop }) },
+        { run =>
+            run.services.context.orders.push(.{
+                position: 1, id: "order-9", correlation: .Some("checkout-7"), payload: 7,
+            })
+            let result = fulfill(mut run.services, .Wake)
+            if run.services.checkpoint() != 1 { return .Err(.Application("Wake did not catch up")) }
+            result
+        },
+    )
+    assert out.code == 0 && out.reason == .Completed
+    let .Some(service) = out.services else { assert false; return }
+    assert service.context.shipments.len() == 1
+    let shipment = service.context.shipments[0]
+    assert shipment.items == 7
+    assert shipment.link.cause == service.context.orders[0].id
+    assert shipment.link.correlation == .Some("checkout-7")
+    assert service.context.saved == [1]
+    assert service.checkpoint() == 1 && service.context.stopped_at == .Some(1)
+}

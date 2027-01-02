@@ -43,11 +43,16 @@ def expected_tests(suite):
         supported[f"@case.j2.{case}"] = "tasks"
     for case in ("counter", "events", "gather", "schedule", "workers"):
         supported[f"@case.j2.{case}"] = "actors"
+    for case in ("retry", "shipment"):
+        supported[f"@case.j2.{case}"] = "eventing"
     for prefix, capability in COMPLETE.items():
         tags = {tag for tag in required if tag.startswith(prefix)}
         if not tags:
             sys.exit(f"Missing {prefix} scenarios in the suite kit")
         supported.update(dict.fromkeys(tags, capability))
+    if required != supported.keys():
+        sys.exit(f"Suite coverage mismatch. Missing {required - supported.keys()}, "
+                 f"unexpected {supported.keys() - required}")
     tests = set()
     for feature in kit.glob("*.feature"):
         tag = None

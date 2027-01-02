@@ -1,0 +1,138 @@
+namespace moon_lander.eventing
+
+@derive(Copy, Eq, Show)
+priv enum Fault { None, Read, Offline, Disk }
+
+priv struct Store {
+    priv orders: Vec<Record<str>> = []
+    priv delivered: Vec<str> = []
+    priv saved: u64 = 0
+    priv fault: Fault = .None
+    priv reads: Vec<u64> = []
+}
+
+priv fn item(position: u64, id: str) -> Record<str> {
+    Record { position, id: id.clone(), payload: "ship-$position" }
+}
+
+priv fn process(mut worker: Reactor<Store>, signal: Signal) -> Result<(), Failure<Fault>> {
+    worker.drive<Store, str, Fault>(
+        signal,
+        { store, after =>
+            store.reads.push(after)
+            if store.fault == .Read { return .Err(.Read) }
+            for order in store.orders {
+                if order.position > after { return .Ok(.Some(order.clone())) }
+            }
+            .Ok(.None)
+        },
+        { store, payload, move link =>
+            if store.fault == .Offline { return .Err(.Offline) }
+            store.delivered.push("$payload:${link.cause}")
+            .Ok(())
+        },
+        { store, position =>
+            if store.fault == .Disk { return .Err(.Disk) }
+            store.saved = position
+            .Ok(())
+        },
+    )
+}
+
+test "startup resumes after the saved position and stop drains the tail once" {
+    let store = Store { orders: [item(1, "old"), item(3, "a")], saved: 1 }
+    let worker = Reactor.new(move store, 1)
+    assert process(mut worker, .Wake) is .Err(.InvalidSignal { .. })
+    assert worker.context.reads.is_empty()
+    assert process(mut worker, .Start) is .Ok
+    assert worker.phase() == .Running && worker.checkpoint() == 3
+    assert process(mut worker, .Start) is .Err(.InvalidSignal { .. })
+    assert process(mut worker, .Wake) is .Ok
+    worker.context.orders.push(item(5, "b"))
+    worker.context.orders.push(item(9, "c"))
+    assert process(mut worker, .Stop) is .Ok
+    assert worker.phase() == .Stopped && worker.context.saved == 9
+    assert process(mut worker, .Wake) is .Err(.InvalidSignal { .. })
+    assert process(mut worker, .Stop) is .Err(.InvalidSignal { .. })
+    assert worker.context.delivered == ["ship-3:a", "ship-5:b", "ship-9:c"]
+    assert worker.context.reads == [1, 3, 3, 3, 5, 9]
+}
+
+test "a failed save leaves the prior checkpoint and allows replay after restart" {
+    let worker = Reactor.new(Store { orders: [item(1, "a")] }, 0)
+    assert process(mut worker, .Start) is .Ok
+    worker.context.orders.push(item(2, "b"))
+    worker.context.orders.push(item(3, "c"))
+    worker.context.fault = .Disk
+    let result = process(mut worker, .Wake)
+    assert result == .Err(.Checkpoint { position: 2, cause: .Disk })
+    assert worker.phase() == .Failed && worker.checkpoint() == 1 && worker.context.saved == 1
+    assert process(mut worker, .Stop) is .Err(.InvalidSignal { .. })
+    assert worker.context.delivered == ["ship-1:a", "ship-2:b"]
+    let store = move worker.context
+    store.fault = .None
+    let saved = store.saved
+    let restarted = Reactor.new(move store, saved)
+    assert process(mut restarted, .Start) is .Ok
+    assert restarted.context.delivered == ["ship-1:a", "ship-2:b", "ship-2:b", "ship-3:c"]
+    assert restarted.context.saved == 3
+}
+
+test "read and delivery failures preserve the stage and do not save or skip" {
+    let reader = Reactor.new(Store { fault: .Read }, 42)
+    assert process(mut reader, .Start) == .Err(.Read { after: 42, cause: .Read })
+    assert reader.phase() == .Failed && reader.checkpoint() == 42
+    let worker = Reactor.new(Store {}, 0)
+    assert process(mut worker, .Start) is .Ok
+    worker.context.orders.push(item(2, "a"))
+    worker.context.orders.push(item(3, "b"))
+    worker.context.fault = .Offline
+    assert process(mut worker, .Stop) == .Err(.Delivery { position: 2, cause: .Offline })
+    assert worker.phase() == .Failed && worker.context.saved == 0
+    assert worker.context.delivered.is_empty() && worker.context.reads == [0, 0]
+}
+
+test "bad source identity or ordering fails before delivery" {
+    let worker = Reactor.new(Store { orders: [item(1, "")] }, 0)
+    assert process(mut worker, .Start) == .Err(.MissingId { position: 1 })
+    assert worker.context.delivered.is_empty()
+    for position in [0u64, 2u64, 3u64] {
+        let invalid = Reactor.new(0u64, 3)
+        let result = invalid.drive<u64, str, Fault>(
+            .Start,
+            { _, _ => .Ok(.Some(item(position, "a"))) },
+            { calls, _, move _ => calls = calls + 1; .Ok(()) },
+            { calls, _ => calls = calls + 1; .Ok(()) },
+        )
+        assert result == .Err(.InvalidPosition { after: 3, received: position })
+        assert invalid.context == 0 && invalid.checkpoint() == 3
+    }
+}
+
+test "a failed final save is visible to the host as a stop failure" {
+    let host = moon_lander.hosting.Host.new<()>()
+    host.add("dispatch", (), [.Start, .Stop])?
+    let out = host.run<(), Reactor<Store>>(
+        { => .Ok(Reactor.new(Store {}, 0)) },
+        { _, _ => () },
+        { run, _, phase =>
+            let result = process(mut run.services, if phase == .Start { .Start } else { .Stop })
+            match result {
+                .Ok => .Ok(()),
+                .Err(.Checkpoint { .. }) => .Err(.Application("Checkpoint unavailable")),
+                .Err(_) => .Err(.Application("Projection failed")),
+            }
+        },
+        { run =>
+            run.services.context.orders.push(item(1, "last"))
+            run.services.context.fault = .Disk
+            .Ok(())
+        },
+    )
+    assert out.code == 1 && out.failures.len() == 1
+    assert out.failures[0].stage == .Hook { service: "dispatch", phase: .Stop }
+    assert out.failures[0].error == .Application("Checkpoint unavailable")
+    let .Some(worker) = out.services else { assert false; return }
+    assert worker.phase() == .Failed && worker.checkpoint() == 0
+    assert worker.context.delivered == ["ship-1:last"]
+}

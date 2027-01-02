@@ -1,0 +1,35 @@
+namespace moon_lander.eventing
+
+@derive(Copy, Eq, Show)
+pub enum PolicyError { ZeroAttempt, ZeroMultiplier, InvertedBounds }
+
+/// A one-based retry policy. The caller owns sleeping and the retry budget.
+@derive(Copy)
+pub struct Backoff {
+    priv initial: u64
+    priv maximum: u64
+    priv multiplier: u64
+}
+
+pub fn Backoff.new(
+    initial: moon_lander.configuration.TimeLimit,
+    maximum: moon_lander.configuration.TimeLimit,
+    multiplier: u64,
+) -> Backoff fails { PolicyError } {
+    if multiplier == 0 { fail .ZeroMultiplier }
+    if initial.milliseconds() > maximum.milliseconds() { fail .InvertedBounds }
+    Backoff { initial: initial.milliseconds(), maximum: maximum.milliseconds(), multiplier }
+}
+
+pub fn Backoff.delay_ms(policy: Backoff, attempt: u64) -> u64 fails { PolicyError } {
+    if attempt == 0 { fail .ZeroAttempt }
+    if policy.multiplier == 1 { return policy.initial }
+    let delay = policy.initial
+    let step = 1u64
+    while step < attempt {
+        if delay > policy.maximum / policy.multiplier { return policy.maximum }
+        delay = delay * policy.multiplier
+        step = step + 1
+    }
+    delay
+}

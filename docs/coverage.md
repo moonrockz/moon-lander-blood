@@ -1,4 +1,4 @@
-# Moon-Lander 0.9.0 coverage on Blood 0.0.30
+# Moon-Lander 0.10.0 coverage on Blood 0.0.30
 
 ## Verify the binding
 
@@ -15,9 +15,9 @@ required for the comparison.
 python3 conformance/check.py ../moon-lander-suite
 ```
 
-The check verifies the suite lock, runs the tagged native tests without
-cached verdicts, and compares the complete set of supported IDs and scenario
-names. The tests implement assertions in Blood. This check does not interpret
+The check verifies the suite lock, requires a mapping for every required
+case, runs the tagged native tests without cached verdicts, and compares
+the complete set of IDs and scenario names. The tests implement assertions in Blood. This check does not interpret
 Gherkin steps or establish parity with another language.
 
 ## Demonstrated behavior
@@ -35,6 +35,8 @@ Gherkin steps or establish parity with another language.
 | [Deadlines and cancellation](../pkg/moon_lander.tasks/exits_tests.blood) | `@case.j2.local-limit`, `@case.j2.call-limit`, `@case.j2.cancel-send` and `@case.j2.cancel-publish` in `messaging.feature` |
 | [Worker pools](../pkg/moon_lander.actors/system_tests.blood) | `@case.j2.counter`, `@case.j2.events` and `@case.j2.workers` in `messaging.feature` |
 | [Gather and schedules](../pkg/moon_lander.actors/scheduling_tests.blood) | `@case.j2.gather` and `@case.j2.schedule` in `messaging.feature` |
+| [Retry delays](../pkg/moon_lander/eventing/backoff_tests.blood) | `@case.j2.retry` in `messaging.feature` |
+| [Hosted fulfillment](../pkg/moon_lander/eventing/reactor_tests.blood) | `@case.j2.shipment` in `messaging.feature` |
 | [Diagnostics](../pkg/moon_lander/diagnostics/diagnostics_tests.blood) | `@case.diagnostics.namespace` and `@case.diagnostics.invalid` in `observability.feature` |
 | [Logging](../pkg/moon_lander/logging/logging_tests.blood) | `@case.logging.context` and `@case.logging.template` in `observability.feature` |
 
@@ -67,9 +69,17 @@ progress. The schedule case checks the exact sequence without relying on
 wall-clock timing. Separate tests cover cancellation, client failure,
 stopped mailboxes, missing replies and fresh addresses across runs.
 
+All 58 required cases in the pinned suite pass. The shipment test checks
+the checkpoint after the wake and again when the host reports it has stopped.
+Additional [replay tests](../pkg/moon_lander/eventing/replay_tests.blood)
+cover non-contiguous positions, restart after a failed save, malformed
+records, terminal failures and a failed drain during shutdown.
+The [receipts app](../examples/receipts) demonstrates duplicate detection,
+bounded retries and cancellation using in-memory state.
+
 ## Gaps
 
-The binding covers 56 of 58 shared cases. The synchronous host accepts
+The synchronous host accepts
 ASCII service identifiers, using a letter first and letters, digits,
 underscores, hyphens and dots thereafter. It rejects trailing dots, reserved
 device names and names over 128 bytes. Unicode service names, process
@@ -105,7 +115,10 @@ one run. There is no backpressure, worker replacement or remote transport.
 An ask has no built-in deadline. Gather finishes all indices even when
 the enclosing scope is cancelled.
 
-The two remaining suite cases are `@case.j2.retry` and `@case.j2.shipment`.
+Reactors drain synchronously. There is no background polling or built-in
+durable store. The application supplies stable IDs, ordered reads, storage
+and retry decisions. Delivery and checkpoint saving are separate operations.
+A crash or failed save can repeat a delivery on restart.
 
 The impact fixture covers direct dependency labels
 only. RDF and graph traversal belong to the consuming product.
@@ -114,5 +127,4 @@ only. RDF and graph traversal belong to the consuming product.
 
 1. Exercise a real Mission Control adapter in its own repository.
 2. Qualify runtime-specific hosting capabilities against further suite examples.
-3. Implement ML-3b eventing retries and a correlated shipment reactor
-   with checkpointed shutdown.
+3. Exercise recovery against a durable checkpoint store across process restarts.
