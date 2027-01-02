@@ -139,6 +139,7 @@ jobs:
           rev="$(git rev-parse HEAD)"
           consumer="$(mktemp -d)"
           cp examples/jobs/{main,main_tests}.blood "$consumer/"
+          cp -R examples/jobs/supervised "$consumer/"
           cd "$consumer"
           printf '%s\n' 'Package { name: "jobs", caps: [.Scheduler, .Stdio] }' > package.blood
           # Allow the fetched tasks package to resolve its sibling from this local Git checkout.
@@ -148,7 +149,9 @@ jobs:
           blood --frozen check
           blood --frozen test --engine native
           blood --frozen build jobs.main --release -o "$RUNNER_TEMP/jobs"
+          blood --frozen build jobs.supervised.main --release -o "$RUNNER_TEMP/supervised"
           for width in 1 4; do
+            BLOOD_THREADS="$width" "$RUNNER_TEMP/supervised" | grep -Fx '2 workers joined before Stopping'
             BLOOD_THREADS="$width" "$RUNNER_TEMP/jobs" | grep -Fx "6 units, scheduler width $width"
           done
 
