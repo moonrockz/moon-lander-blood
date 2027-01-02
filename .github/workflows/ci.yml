@@ -96,6 +96,8 @@ jobs:
             grep -Fx 'Hello, Ada! (from HELLO_GREETING__NAME)'
           HELLO_ENVIRONMENT=Production HELLO_PROFILES=mission "$RUNNER_TEMP/hello" examples/hello/hello.toml |
             grep -Fx 'Hello, Margaret! (from examples/hello/hello.profile.launch.toml)'
+          blood --frozen build gate.main --release -o "$RUNNER_TEMP/gate"
+          "$RUNNER_TEMP/gate" | diff -u - <(printf '%s\n' 'allowed: compare' "denied: command 'compare' is not permitted")
         shell: bash
 
       - name: Check a standalone consumer without host grants
@@ -191,6 +193,26 @@ jobs:
           blood --frozen build workers.main --release -o "$RUNNER_TEMP/workers"
           "$RUNNER_TEMP/workers" > actual.txt
           printf '%s\n' 'Worker 1: 40 ms' 'Worker 2: 60 ms' | diff -u - actual.txt
+
+      - name: Check a standalone policy consumer without host grants
+        shell: bash
+        run: |
+          repo="$(git rev-parse --show-toplevel)"
+          rev="$(git rev-parse HEAD)"
+          consumer="$(mktemp -d)"
+          cp examples/gate/{main,main_tests}.blood "$consumer/"
+          cd "$consumer"
+          printf '%s\n' 'Package { name: "gate", caps: [.Stdio] }' > package.blood
+          # Allow the fetched policy package to resolve its sibling from this local Git checkout.
+          export BLOOD_PKG_ALLOW_LOCAL=1
+          blood pkg add "file://$repo" --rev "$rev" --path pkg/moon_lander
+          blood pkg add "file://$repo" --rev "$rev" --path pkg/moon_lander.policy
+          blood --frozen check
+          blood --frozen lint --dead
+          blood --frozen test --engine native
+          blood --frozen build gate.main --release -o "$RUNNER_TEMP/gate-standalone"
+          "$RUNNER_TEMP/gate-standalone" > actual.txt
+          printf '%s\n' 'allowed: compare' "denied: command 'compare' is not permitted" | diff -u - actual.txt
 
       - name: Verify the Blood Web documentation
         working-directory: site

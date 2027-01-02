@@ -1,0 +1,10 @@
+Package {
+    name: "gate"
+    version: "0.14.0"
+    entry: "gate.main"
+    caps: [.Stdio]
+    deps: [
+        Dep { name: "moon_lander", source: .Path { path: "../../pkg/moon_lander" } }
+        Dep { name: "moon_lander.policy", source: .Path { path: "../../pkg/moon_lander.policy" } }
+    ]
+}

@@ -1,0 +1,17 @@
+Package {
+    name: "moon_lander.policy"
+    version: "0.14.0"
+    caps: []
+    deps: [
+        Dep { name: "moon_lander" }
+        Dep {
+            name: "rego"
+            source: .Git {
+                url: "https://github.com/moonrockz/rego.blood.git"
+                tag: "v0.1.2"
+                path: "pkg/rego"
+            }
+            caps: []
+        }
+    ]
+}

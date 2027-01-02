@@ -3,7 +3,7 @@
 `moon_lander` 0.14.0 provides an application host, scoped dependencies, typed configuration,
 request dispatch, notification publication, checkpointed event processing,
 diagnostics and structured logging.
-Optional packages add process signals, supervised shutdown, deadlines, concurrent delivery, worker scopes and local actors.
+Optional packages add OPA Rego policy gating, process signals, supervised shutdown, deadlines, concurrent delivery, worker scopes and local actors.
 The [Moon-Lander Suite](https://github.com/moonrockz/moon-lander-suite)
 owns the hosting model in `kb/hosting.md`, the portable requirements in
 `kb/contracts.md` and the scenarios in `conformance/kit/`.
@@ -25,6 +25,8 @@ Install the core package at `pkg/moon_lander` for hosting, service lifetimes, co
 requests, ordered publication, eventing, diagnostics and logging. Add the optional
 `pkg/moon_lander.tasks` package for supervision, deadlines, cancellation, concurrent publication and worker scopes.
 Use `pkg/moon_lander.actors` for local workers, schedules and bounded gather.
+Use `pkg/moon_lander.policy` for pure OPA Rego authorization gates powered by
+[rego.blood](https://github.com/moonrockz/rego.blood) with no host capabilities.
 For interrupt and termination handling use `pkg/moon_lander.process` with
 the core and tasks packages. Only the process driver needs a Process grant.
 
@@ -35,6 +37,7 @@ the core and tasks packages. Only the process driver needs a Process grant.
 | [`moon_lander.services`](pkg/moon_lander/services) | `scoped`, `Failure` | [Supply a test provider](examples/quickstart/services.blood) |
 | [`moon_lander.configuration`](pkg/moon_lander/configuration) | `load`, `resolve`, `merge`, `Snapshot.keys`, `Snapshot.bind` | [Bind server settings](examples/quickstart/configuration.blood) or [inspect an extension table](examples/layers/main.blood) |
 | [`moon_lander.mediator`](pkg/moon_lander/mediator) | `send`, `Middleware`, `Topic.publish` | [Send a request or publish a notification](examples/quickstart/mediator.blood) |
+| [`moon_lander.policy`](pkg/moon_lander.policy) | `Gate.compile`, `Gate.enforce`, `authorize`, `from_error` | [Gate commands with Rego](examples/gate/main.blood) |
 | [`moon_lander.diagnostics`](pkg/moon_lander/diagnostics) | `Code.parse`, `from_config`, `from_binding` | [Match a configuration failure](examples/quickstart/diagnostics.blood) |
 | [`moon_lander.logging`](pkg/moon_lander/logging) | `Logger.write`, `Logger.report`, `Event.all_properties` | [Capture a build event](examples/quickstart/logging.blood) |
 | [`moon_lander.eventing`](pkg/moon_lander/eventing) | `Reactor.new`, `Reactor.drive`, `Backoff.delay_ms` | [Fulfill an order](examples/quickstart/eventing.blood) or [replay payments](examples/receipts/main.blood) |
@@ -503,6 +506,39 @@ blood_local run receipts.main
 ```text
 2 receipts, 750 cents, checkpoint 2
 ```
+
+### Gate requests with Rego policies
+
+The [gate app](examples/gate/main.blood) compiles an OPA Rego policy and role
+permissions table during host preparation, then enforces it in a
+`moon_lander.mediator.Middleware` before commands reach the handler.
+
+```sh
+blood_local run gate.main
+```
+
+```text
+allowed: compare
+denied: command 'compare' is not permitted
+```
+
+`moon_lander.policy` requires no host capabilities (`caps: []`). Install both
+packages at the same Git revision in a standalone application:
+
+```sh
+url=https://github.com/moonrockz/moon-lander-blood.git
+rev="$(git ls-remote "$url" refs/heads/main | cut -f1)"
+blood_local pkg add "$url" --rev "$rev" --path pkg/moon_lander
+blood_local pkg add "$url" --rev "$rev" --path pkg/moon_lander.policy
+```
+
+- Use `Gate.compile` or `Gate.compile_modules` with `.with_data_json` and
+  `.with_deny_query` to prepare a reusable policy once per host run.
+- Use `Gate.enforce` inside `Middleware.before` to fail closed on denials and
+  evaluation errors, or call `authorize` to handle `mediator.Rejected` and
+  `policy.Error` separately.
+- Use `from_error` to map policy failures into checked `policy.*` diagnostics
+  for structured logging.
 
 ### Compare direct dependents
 

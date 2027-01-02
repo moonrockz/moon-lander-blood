@@ -1,0 +1,231 @@
+namespace moon_lander.policy
+
+priv const GATE_POLICY: str = r#"package host.gate
+
+import rego.v1
+
+default allow := false
+
+allow if {
+    input.command in {"compare", "show"}
+    some role in input.roles
+    input.command in data.permissions[role]
+    not input.disabled
+}
+
+deny contains "account is disabled" if {
+    input.disabled
+}
+
+deny contains sprintf("command '%s' is not permitted", [input.command]) if {
+    not input.disabled
+    not allow
+}
+"#
+
+priv const PERMISSIONS_JSON: str = r#"{"permissions":{"viewer":["show"],"operator":["show","compare"]}}"#
+
+@derive(std.Json)
+priv struct GateInput {
+    command: str
+    roles: Vec<str>
+    disabled: bool = false
+}
+
+test "gate allows authorized command and denies unauthorized or disabled requests with reasons" {
+    let gate = Gate.compile(GATE_POLICY, "data.host.gate.allow")?
+        .with_data_json(PERMISSIONS_JSON)?
+        .with_deny_query("data.host.gate.deny")?
+    assert gate.package_name() == "host.gate"
+
+    let ok = gate.check(GateInput { command: "compare", roles: ["operator"] })?
+    assert ok.allowed
+    assert ok.reasons.is_empty()
+    assert ok.rejection("fallback").is_none()
+
+    let denied = gate.check(GateInput { command: "compare", roles: ["viewer"] })?
+    assert !denied.allowed
+    assert denied.reasons == ["command 'compare' is not permitted"]
+    assert denied.rejection("fallback") == .Some(moon_lander.mediator.Rejected {
+        reason: "command 'compare' is not permitted",
+    })
+
+    let disabled = gate.check(GateInput { command: "show", roles: ["operator"], disabled: true })?
+    assert !disabled.allowed
+    assert disabled.reasons == ["account is disabled"]
+}
+
+test "compile_modules links helper packages and captures print diagnostics" {
+    let helpers = r#"package auth.helpers
+
+is_admin(roles) if {
+    some role in roles
+    role == "admin"
+}
+"#
+    let main_policy = r#"package auth.gate
+
+import data.auth.helpers
+
+default allow := false
+
+allow if {
+    print("evaluating", input.user)
+    helpers.is_admin(input.roles)
+}
+"#
+    let gate = Gate.compile_modules([helpers, main_policy], "data.auth.gate.allow")?
+    let input = std.json.decode<std.json.Value>(r#"{"user":"ada","roles":["admin"]}"#)?
+    let decision = gate.evaluate(input)?
+    assert decision.allowed
+    assert decision.diagnostics == ["evaluating ada"]
+
+    let structured = gate.query("data.auth.gate", input)?
+    assert structured is .Some(obj) && obj.is_object()
+}
+
+test "enforce integrates with mediator Middleware and fails closed on denial or budget error" {
+    let gate = Gate.compile(GATE_POLICY, "data.host.gate.allow")?
+        .with_data_json(PERMISSIONS_JSON)?
+        .with_deny_query("data.host.gate.deny")?
+
+    let middleware: moon_lander.mediator.Middleware<Gate, GateInput, str> = .{
+        before: .Some({ g, req => g.enforce(req, "denied") })
+    }
+
+    let calls = 0u32
+    let reply = moon_lander.mediator.send(
+        gate,
+        GateInput { command: "show", roles: ["viewer"] },
+        [middleware],
+    ) { _, req =>
+        calls = calls + 1
+        "ran ${req.command}"
+    }?
+    assert reply == "ran show"
+    assert calls == 1
+
+    let denied = try moon_lander.mediator.send(
+        gate,
+        GateInput { command: "compare", roles: ["viewer"] },
+        [middleware],
+    ) { _, req =>
+        calls = calls + 1
+        "ran ${req.command}"
+    }
+    assert denied == .Err(moon_lander.mediator.Rejected {
+        reason: "command 'compare' is not permitted",
+    })
+    assert calls == 1
+
+    // Tight step budget must fail closed inside enforce.
+    let tight = Gate.compile(
+        "package tight\nallow if { some x in numbers.range(1, 50); x == 99 }\n",
+        "data.tight.allow",
+    )?.with_options(Options { budget: 5 })
+    let tight_res = try moon_lander.mediator.send(
+        tight,
+        GateInput { command: "show", roles: ["operator"] },
+        [middleware],
+    ) { _, _ =>
+        calls = calls + 1
+        "never"
+    }
+    assert tight_res is .Err(moon_lander.mediator.Rejected { reason }) && reason.contains("step budget (5)")
+    assert calls == 1
+}
+
+test "authorize distinguishes policy denial from evaluation errors and runs mediator layers" {
+    let gate = Gate.compile(GATE_POLICY, "data.host.gate.allow")?
+        .with_data_json(PERMISSIONS_JSON)?
+        .with_deny_query("data.host.gate.deny")?
+
+    let audit: moon_lander.mediator.Middleware<(), str, str> = .{
+        after: .Some({ _, _, reply => reply.push(" [ok]") })
+    }
+    let allowed_input = std.json.decode<std.json.Value>(r#"{"command":"compare","roles":["operator"],"disabled":false}"#)?
+    let out = authorize(gate, (), "compare", allowed_input, [audit]) { _, cmd => "exec:$cmd" }?
+    assert out == "exec:compare [ok]"
+
+    let denied_input = std.json.decode<std.json.Value>(r#"{"command":"compare","roles":["viewer"],"disabled":false}"#)?
+    let calls = 0u32
+    let saw_rejection = false
+    let _ = authorize(gate, (), "compare", denied_input, [audit]) { _, cmd =>
+        calls = calls + 1
+        "exec:$cmd"
+    } catch {
+        moon_lander.mediator.Rejected { reason } => {
+            assert reason == "command 'compare' is not permitted"
+            saw_rejection = true
+            ""
+        },
+        _ => { assert false; "" },
+    }
+    assert saw_rejection
+    assert calls == 0
+
+    let tight = Gate.compile(
+        "package tight\nallow if { some x in numbers.range(1, 50); x == 99 }\n",
+        "data.tight.allow",
+    )?.with_options(Options { budget: 5 })
+    let saw_budget = false
+    let _ = authorize(tight, (), "compare", allowed_input, [audit]) { _, cmd =>
+        calls = calls + 1
+        "exec:$cmd"
+    } catch {
+        Error.BudgetExceeded(n) => {
+            assert n == 5
+            saw_budget = true
+            ""
+        },
+        _ => { assert false; "" },
+    }
+    assert saw_budget
+    assert calls == 0
+}
+
+test "deterministic options supply now_ns, random_seed and strict built-in errors" {
+    let src = r#"package det
+allow if {
+    time.now_ns() == 1700000000000000000
+    rand.intn("k", 100) >= 0
+}
+"#
+    let opts = Options {
+        now_ns: .Some(1700000000000000000i64),
+        random_seed: .Some([1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]),
+    }
+    let gate = Gate.compile(src, "data.det.allow")?.with_options(opts)
+    let ok = gate.evaluate(std.json.object().finish())?
+    assert ok.allowed
+
+    let strict_gate = Gate.compile("package s\nallow if { 1 / 0 == 1 }\n", "data.s.allow")?
+        .with_options(Options { strict_builtin_errors: true })
+    let strict_res = try strict_gate.evaluate(std.json.object().finish())
+    assert strict_res is .Err(.Evaluation(_))
+}
+
+test "errors map cleanly to checked diagnostics codes and reject malformed inputs" {
+    let syntax_err = try Gate.compile("package broken\nallow if {\n", "data.broken.allow")
+    let .Err(e1) = syntax_err else { assert false; return }
+    let d1 = from_error(e1)
+    assert d1.code.text() == "policy.invalid"
+
+    let query_err = try Gate.compile("package ok\nallow := true\n", "  ")
+    let .Err(e2) = query_err else { assert false; return }
+    assert from_error(e2).code.text() == "policy.query"
+
+    let data_err = try Gate.compile("package ok\nallow := true\n", "data.ok.allow")?.with_data_json("[1,2]")
+    let .Err(e3) = data_err else { assert false; return }
+    assert from_error(e3).code.text() == "policy.data"
+
+    let non_bool = try Gate.compile("package ok\nallow := \"yes\"\n", "data.ok.allow")?
+        .evaluate(std.json.object().finish())
+    let .Err(e4) = non_bool else { assert false; return }
+    assert from_error(e4).code.text() == "policy.evaluation"
+
+    let d5 = from_error(.BudgetExceeded(42))
+    assert d5.code.text() == "policy.budget"
+    let prefix = moon_lander.diagnostics.Code.parse("policy")?
+    assert d5.code.matches(prefix)
+}

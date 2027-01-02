@@ -134,6 +134,33 @@ priv fn topics(page: Page) -> Vec<Topic> {
                 ("finish_publication", "For delivery adapters, pass one result per subscriber in registration order. Aggregation calls the failure middleware once when any delivery fails."),
             ] },
         ],
+        .Policy => [
+            Topic { title: "Compile a Rego gate", entries: [
+                ("Gate", "An immutable compiled Rego policy paired with optional base data, a boolean allow query, an optional denial reasons query and deterministic evaluation options."),
+                ("Gate.compile", "Compile one Rego policy module and choose its boolean allow query path. Requires no host capabilities."),
+                ("Gate.compile_modules", "Compile multiple Rego modules together so helper packages and gate rules share one compiled policy."),
+                ("Gate.with_data", "Attach a JSON object exposed to the policy as data. Non-object values fail with Error.InvalidData."),
+                ("Gate.with_data_json", "Decode a JSON object string and attach it as base data."),
+                ("Gate.with_deny_query", "Configure a companion query evaluated when allow is false or undefined to collect sorted denial reasons."),
+                ("Gate.with_options", "Set the step budget, deterministic clock timestamp, random seed and strict built-in error behavior."),
+                ("Gate.package_name", "Read the primary Rego package name declared by the compiled policy."),
+                ("Options", "Control evaluation step budget, optional Unix nanosecond timestamp, 16-byte random seed and strict built-in errors."),
+            ] },
+            Topic { title: "Evaluate and authorize", entries: [
+                ("Gate.evaluate", "Evaluate the allow query against a JSON input value. Undefined and false return allowed: false; non-boolean results fail evaluation."),
+                ("Gate.check", "Encode any std.Json value and evaluate the gate against it."),
+                ("Gate.query", "Evaluate an arbitrary Rego query against the compiled policy and base data when a rule returns structured data."),
+                ("Gate.enforce", "Use inside a moon_lander.mediator.Middleware.before hook. Accepts any std.Json input and fails closed on denials and evaluation errors."),
+                ("authorize", "Evaluate a Gate before calling moon_lander.mediator.send so policy denials fail with Rejected and policy errors fail with Error."),
+                ("Decision", "Inspect allowed, sorted denial reasons and any print(...) diagnostics captured during evaluation."),
+                ("Decision.rejection", "Convert a denied decision into a mediator Rejected value, joining denial reasons or using the fallback text."),
+            ] },
+            Topic { title: "Diagnose policy failures", entries: [
+                ("Error", "Distinguish compilation, query, base data, step budget and runtime evaluation failures."),
+                ("Error.message", "Format a human-readable summary for a policy failure."),
+                ("from_error", "Map a policy failure to a checked moon_lander.diagnostics.Diagnostic under the policy.* code family."),
+            ] },
+        ],
         .Eventing => [
             Topic { title: "Follow an event", entries: [
                 ("Record", "Return a committed payload with its positive position, stable event ID and optional correlation ID. Read records in increasing position order."),
