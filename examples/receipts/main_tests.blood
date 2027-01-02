@@ -1,0 +1,38 @@
+namespace receipts
+
+test "a replay after a failed save produces one receipt per payment" {
+    provide { std.sys.Stdio.Capture } {
+        assert main() == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "2 receipts, 750 cents, checkpoint 2\n"
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
+
+priv fn pending(failures: u64) -> Ledger {
+    Ledger {
+        payments: [.{ position: 1, id: "charge", correlation: .Some("session"), payload: 250 }]
+        failed_saves: failures
+    }
+}
+
+test "the retry budget allows three retries and surfaces a fourth failure" {
+    let limit = moon_lander.configuration.TimeLimit.parse("1ms")?
+    let policy = moon_lander.eventing.Backoff.new(limit, limit, 1)?
+    provide { std.tasks.PoolTasks } {
+        let done = run(pending(3), policy)?
+        assert done.saved == 1 && done.total == 250
+        assert done.receipts.len() == 1 && done.receipts[0].correlation == .Some("session")
+        assert (try run(pending(4), policy)) is .Err(.Unavailable)
+    }
+}
+
+test "caller cancellation interrupts the retry delay" {
+    let limit = moon_lander.configuration.TimeLimit.parse("10ms")?
+    let policy = moon_lander.eventing.Backoff.new(limit, limit, 1)?
+    provide { std.tasks.PoolTasks } {
+        scope {
+            std.tasks.scope_token().cancel()
+            assert (try run(pending(1), policy)) is .Err(.Cancelled)
+        }
+    }
+}

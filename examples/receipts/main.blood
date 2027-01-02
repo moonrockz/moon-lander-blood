@@ -1,0 +1,88 @@
+namespace receipts
+
+@derive(Copy, Eq)
+priv enum Problem { Unavailable, Projection, Cancelled, Output }
+
+priv struct Ledger {
+    priv payments: Vec<moon_lander.eventing.Record<u64>>
+    priv receipts: Vec<moon_lander.eventing.Link> = []
+    priv total: u64 = 0
+    priv saved: u64 = 0
+    priv failed_saves: u64 = 0
+}
+
+priv fn project(mut worker: moon_lander.eventing.Reactor<Ledger>, signal: moon_lander.eventing.Signal)
+    -> Result<(), moon_lander.eventing.Failure<Problem>> {
+    worker.drive<Ledger, u64, Problem>(
+        signal,
+        { ledger, after =>
+            if after > ledger.payments.len() { return .Err(.Projection) }
+            if after == ledger.payments.len() { return .Ok(.None) }
+            .Ok(.Some(ledger.payments[after].clone()))
+        },
+        { ledger, cents, move link =>
+            // A replay carries the same payment ID. Issue one receipt per payment.
+            for receipt in ledger.receipts {
+                if receipt.cause == link.cause { return .Ok(()) }
+            }
+            ledger.receipts.push(move link)
+            ledger.total = ledger.total + cents
+            .Ok(())
+        },
+        { ledger, position =>
+            if ledger.failed_saves > 0 {
+                ledger.failed_saves = ledger.failed_saves - 1
+                return .Err(.Unavailable)
+            }
+            ledger.saved = position
+            .Ok(())
+        },
+    )
+}
+
+priv fn run(move ledger: Ledger, policy: moon_lander.eventing.Backoff)
+    -> Ledger needs { std.tasks.Tasks } fails { Problem } {
+    let attempt = 1u64
+    loop {
+        let checkpoint = ledger.saved
+        let worker = moon_lander.eventing.Reactor.new(move ledger, checkpoint)
+        match project(mut worker, .Start) {
+            .Ok => {
+                if project(mut worker, .Stop) is .Err { fail .Projection }
+                return move worker.context
+            },
+            .Err(.Checkpoint { cause: .Unavailable, .. }) => {
+                if attempt > 3 { fail .Unavailable }
+                let ms = policy.delay_ms(attempt) catch { _ => fail .Projection }
+                std.tasks.sleep(std.time.millis(ms.to_i64())) catch { _ => fail .Cancelled }
+                attempt = attempt + 1
+                ledger = move worker.context
+            },
+            .Err(_) => fail .Projection,
+        }
+    }
+}
+
+priv fn example() needs { std.tasks.Tasks, std.sys.Stdio } fails { Problem } {
+    let first = moon_lander.configuration.TimeLimit.parse("2ms") catch { _ => fail .Projection }
+    let cap = moon_lander.configuration.TimeLimit.parse("15ms") catch { _ => fail .Projection }
+    let policy = moon_lander.eventing.Backoff.new(first, cap, 3) catch { _ => fail .Projection }
+    let ledger = Ledger {
+        payments: [
+            .{ position: 1, id: "payment-a", payload: 250 },
+            .{ position: 2, id: "payment-b", payload: 500 },
+        ]
+        failed_saves: 1
+    }
+    let result = run(move ledger, policy)?
+    std.sys.Stdio.write_out("${result.receipts.len()} receipts, ${result.total} cents, checkpoint ${result.saved}\n") catch {
+        _ => fail .Output,
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    provide { std.tasks.PoolTasks } {
+        example() catch { _ => { std.sys.Stdio.eprintln("Receipt processing failed"); return 1 } }
+        0
+    }
+}

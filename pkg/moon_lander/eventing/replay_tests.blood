@@ -108,3 +108,31 @@ test "bad source identity or ordering fails before delivery" {
         assert invalid.context == 0 && invalid.checkpoint() == 3
     }
 }
+
+test "a failed final save is visible to the host as a stop failure" {
+    let host = moon_lander.hosting.Host.new<()>()
+    host.add("dispatch", (), [.Start, .Stop])?
+    let out = host.run<(), Reactor<Store>>(
+        { => .Ok(Reactor.new(Store {}, 0)) },
+        { _, _ => () },
+        { run, _, phase =>
+            let result = process(mut run.services, if phase == .Start { .Start } else { .Stop })
+            match result {
+                .Ok => .Ok(()),
+                .Err(.Checkpoint { .. }) => .Err(.Application("Checkpoint unavailable")),
+                .Err(_) => .Err(.Application("Projection failed")),
+            }
+        },
+        { run =>
+            run.services.context.orders.push(item(1, "last"))
+            run.services.context.fault = .Disk
+            .Ok(())
+        },
+    )
+    assert out.code == 1 && out.failures.len() == 1
+    assert out.failures[0].stage == .Hook { service: "dispatch", phase: .Stop }
+    assert out.failures[0].error == .Application("Checkpoint unavailable")
+    let .Some(worker) = out.services else { assert false; return }
+    assert worker.phase() == .Failed && worker.checkpoint() == 0
+    assert worker.context.delivered == ["ship-1:last"]
+}
