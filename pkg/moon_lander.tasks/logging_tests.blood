@@ -133,3 +133,26 @@ test "cancellation stops admission but drains accepted records" {
         }
     }
 }
+
+@timeout(ms: 8000)
+test "cancelling a producer waiting for capacity leaves accepted records intact" {
+    provide { std.tasks.PoolTasks, Stalled } {
+        let session = with_logging(1, .Wait) { queue => try {
+            defer Gate.release()
+            queue.submit(entry("first"))?
+            let active = Gate.entered()
+            queue.submit(entry("second"))?
+            let interrupted = scope {
+                let token = std.tasks.scope_token()
+                let timer = fork { let _ = token.wait_timeout(20_000_000); token.cancel() }
+                let pending = try queue.submit(entry("third"))
+                timer.join_ok()
+                pending is .Err(.Cancelled)
+            }
+            active && interrupted
+        } }?
+        assert session.result == .Ok(true)
+        assert session.report.written == 2
+        assert Gate.messages() == ["first", "second"]
+    }
+}
