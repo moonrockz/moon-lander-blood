@@ -1,0 +1,72 @@
+namespace moon_lander.configuration
+
+@derive(Copy, Eq, Show)
+pub enum UnknownKeys { Allow, Reject }
+
+/// State shared by the generated audit of each nested record.
+pub struct Audit {
+    priv unknown: UnknownKeys
+    priv check_values: bool
+    priv errors: Vec<BindingError> = []
+}
+
+pub fn audit_field<T: Decode>(
+    snapshot: Snapshot, section: str, field: str, required: bool, mut audit: Audit,
+) {
+    if !audit.check_values { return }
+    let path = field_path(section, field)
+    let result = try read_field<T>(snapshot, path)
+    match move result {
+        .Err(error) => audit.errors.push(error.clone()),
+        .Ok(.None) => if required { audit.errors.push(.Missing(path)) },
+        .Ok(.Some(_)) => (),
+    }
+}
+
+pub fn audit_nested<T: Bind>(
+    snapshot: Snapshot, section: str, field: str, required: bool, mut audit: Audit,
+) {
+    let path = field_path(section, field)
+    let present = section_present(snapshot.root, path.split("."), path) catch {
+        error => { audit.errors.push(error.clone()); return },
+    }
+    if required || present { T.audit_section(snapshot, path, mut audit) }
+}
+
+pub fn audit_keys(snapshot: Snapshot, section: str, names: str, mut audit: Audit) {
+    if audit.unknown == .Allow { return }
+    let parts: Vec<str> = if section.is_empty() { [] } else { section.split(".") }
+    let .Some(keys) = snapshot.keys(parts) else { return }
+    let known = names.split("|")
+    for key in keys {
+        if known.contains(key) { continue }
+        let path = field_path(section, key)
+        let segments = parts.clone()
+        segments.push(key.clone())
+        let sources: Vec<Source> = []
+        let entry = try field_at(snapshot.root, segments, path)
+        match move entry {
+            .Ok(.Some(setting)) => sources.push(setting.source.clone()),
+            .Err(.Decode { sources: contributing, .. }) => sources = contributing,
+            _ => (),
+        }
+        audit.errors.push(.Decode { path, reason: "Unknown key", sources })
+    }
+}
+
+/// Keep the fast, fail-first bind API. Inspect siblings after a failed decode.
+pub fn Snapshot.checked<T: Bind>(
+    snapshot: Snapshot, section: str, unknown: UnknownKeys = .Allow,
+    validate: Option<fn(T) -> Vec<Violation>> = .None,
+) -> Result<T, Vec<BindingError>> {
+    let result = try snapshot.bind<T>(section, validate)
+    let audit = Audit { unknown, check_values: result is .Err }
+    if audit.check_values || unknown == .Reject { T.audit_section(snapshot, section, mut audit) }
+    match move result {
+        .Ok(value) => if audit.errors.is_empty() { .Ok(value) } else { .Err(audit.errors) },
+        .Err(error) => {
+            if audit.errors.is_empty() || error is .Validation { audit.errors.push(error.clone()) }
+            .Err(audit.errors)
+        },
+    }
+}

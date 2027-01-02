@@ -4,10 +4,10 @@ priv fn base() -> str { "/moon-lander-blood" }
 priv fn repo() -> str { "https://github.com/moonrockz/moon-lander-blood" }
 
 @derive(Copy, Eq)
-priv enum Page { Overview, Quickstart, Reference, Hosting, Process, Configuration, Services, Mediator, Policy, Diagnostics, Logging, Sinks, Tasks, Actors, Eventing, Coverage }
+priv enum Page { Overview, Quickstart, Reference, Hosting, Process, Configuration, Formats, Options, Services, Mediator, Policy, Diagnostics, Logging, Sinks, Tasks, Actors, Eventing, Coverage }
 
 priv fn navigation() -> Vec<Page> { [Page.Overview, .Quickstart, .Reference, .Coverage] }
-priv fn capabilities() -> Vec<Page> { [Page.Hosting, .Configuration, .Process, .Services, .Mediator, .Policy, .Diagnostics, .Logging, .Sinks, .Tasks, .Actors, .Eventing] }
+priv fn capabilities() -> Vec<Page> { [Page.Hosting, .Configuration, .Formats, .Options, .Process, .Services, .Mediator, .Policy, .Diagnostics, .Logging, .Sinks, .Tasks, .Actors, .Eventing] }
 
 priv fn module_name(page: Page) -> str { "moon_lander.${std.text.ascii_lower_str(page_name(page))}" }
 priv fn guide_url(page: Page) -> str { "${base()}${page.route()}" }
@@ -16,7 +16,7 @@ priv fn api_url(page: Page) -> str { "${base()}/api${page.route()}" }
 priv fn Page.route(page: Page) -> str {
     match page {
         .Overview => "/", .Quickstart => "/quickstart/", .Reference => "/api/",
-        .Hosting => "/hosting/", .Process => "/process/", .Configuration => "/configuration/", .Services => "/services/", .Mediator => "/mediator/", .Policy => "/policy/",
+        .Hosting => "/hosting/", .Process => "/process/", .Configuration => "/configuration/", .Formats => "/formats/", .Options => "/options/", .Services => "/services/", .Mediator => "/mediator/", .Policy => "/policy/",
         .Diagnostics => "/diagnostics/", .Logging => "/logging/", .Sinks => "/sinks/", .Tasks => "/tasks/", .Actors => "/actors/", .Eventing => "/eventing/", .Coverage => "/coverage/",
     }
 }
@@ -24,7 +24,7 @@ priv fn Page.route(page: Page) -> str {
 priv fn page_name(page: Page) -> str {
     match page {
         .Overview => "Overview", .Quickstart => "Quickstart", .Reference => "API reference",
-        .Hosting => "Hosting", .Process => "Process", .Configuration => "Configuration", .Services => "Services", .Mediator => "Mediator", .Policy => "Policy",
+        .Hosting => "Hosting", .Process => "Process", .Configuration => "Configuration", .Formats => "Formats", .Options => "Options", .Services => "Services", .Mediator => "Mediator", .Policy => "Policy",
         .Diagnostics => "Diagnostics", .Logging => "Logging", .Sinks => "Sinks", .Tasks => "Tasks", .Actors => "Actors", .Eventing => "Eventing", .Coverage => "Coverage",
     }
 }
@@ -37,6 +37,8 @@ priv fn description(page: Page) -> str {
         .Services => "Inject dependencies with Blood layers and release them after a run, operation or worker finishes.",
         .Process => "Handle interrupts and termination, drain workers and report the process exit status.",
         .Hosting => "Prepare state once per run, start services in order and shut them down in reverse.",
+        .Formats => "Combine TOML, JSON, YAML and typed flags without giving the parser filesystem access.",
+        .Options => "Validate at startup, select named settings and publish changes to running operations.",
         .Configuration => "Select deployment and profile files, bind typed settings and trace each value to its source.",
         .Mediator => "Send a request to one handler or publish a notification to subscribers in order.",
         .Policy => "Compile OPA Rego policies, gate mediator requests and map policy errors to checked diagnostics.",
@@ -111,6 +113,8 @@ priv fn capability_icon(mut v: web.View<()>, page: Page) {
         .Services => "M9 3H3v6h6zM21 3h-6v6h6zM15 15H9v6h6zM6 9v3h12V9m-6 3v3",
         .Process => "M3 5h18v14H3zM7 9l3 3-3 3m6 0h4",
         .Hosting => "M12 2 1 7l11 5 11-5-11-5ZM2 12l10 5 10-5M2 17l10 5 10-5",
+        .Formats => "M5 3h9l5 5v13H5zM14 3v5h5M9 12h6M9 16h4",
+        .Options => "M4 11a8 8 0 0 1 14-4l2 2m0-5v5h-5M20 13a8 8 0 0 1-14 4l-2-2m0 5v-5h5",
         .Configuration => "M3 6h4m4 0h10M3 12h10m4 0h4M3 18h4m4 0h10M7 6a2 2 0 1 0 4 0 2 2 0 1 0-4 0m6 6a2 2 0 1 0 4 0 2 2 0 1 0-4 0m-6 6a2 2 0 1 0 4 0 2 2 0 1 0-4 0",
         .Mediator => "M3 6h3c5 0 7 12 12 12h3m-3-3 3 3-3 3M3 18h3q2 0 4-3m4-6q2-3 4-3h3m-3-3 3 3-3 3",
         .Policy => "M12 2 4 5v6c0 5 3.5 9.5 8 11 4.5-1.5 8-6 8-11V5l-8-3Zm-2.5 10 2 2 4-4",
@@ -139,7 +143,7 @@ priv fn overview(mut v: web.View<()>) {
     v.section(class: "sky") { v =>
         v.div(class: "wrap hero") { v =>
             v.div(class: "intro") { v =>
-                v.cls_text("p", "eyebrow", "Moonrockz  /  v0.16.0")
+                v.cls_text("p", "eyebrow", "Moonrockz  /  v0.17.0")
                 v.h1 { v =>
                     v.text("Moon-Lander ")
                     v.cls_text("span", "accent", "for Blood")
@@ -226,6 +230,8 @@ priv fn build() -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails
         let path = match page {
             .Process => "daemon/main.blood",
             .Policy => "gate/main.blood",
+            .Formats => "settings/main.blood",
+            .Options => "settings/hosting_tests.blood",
             .Sinks => "logs/main.blood",
             .Tasks => "builds/main.blood",
             .Actors => "workers/main.blood",

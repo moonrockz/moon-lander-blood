@@ -1,6 +1,6 @@
 Package {
     name: "gate"
-    version: "0.16.0"
+    version: "0.17.0"
     entry: "gate.main"
     caps: [.Stdio]
     deps: [

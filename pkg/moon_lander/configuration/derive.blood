@@ -8,9 +8,17 @@ namespace moon_lander.configuration
         moon_lander.configuration.Decode,
         moon_lander.configuration.required_field,
         moon_lander.configuration.override_field,
+        moon_lander.configuration.nested_field,
+        moon_lander.configuration.override_nested,
+        moon_lander.configuration.optional_field,
+        moon_lander.configuration.Audit,
+        moon_lander.configuration.audit_field,
+        moon_lander.configuration.audit_nested,
+        moon_lander.configuration.audit_keys,
     ],
 )
 pub trait Bind {
+    fn audit_section(snapshot: Snapshot, section: str, mut audit: Audit)
     fn from_section(snapshot: Snapshot, section: str) -> Self from {} fails { BindingError }
 }
 
@@ -25,21 +33,41 @@ priv fn derive_bind(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.
     }
     let required = std.meta.declared_use(s, "moon_lander.configuration.required_field")?
     let patch = std.meta.declared_use(s, "moon_lander.configuration.override_field")?
+    let nested = std.meta.declared_use(s, "moon_lander.configuration.nested_field")?
+    let update = std.meta.declared_use(s, "moon_lander.configuration.override_nested")?
+    let optional = std.meta.declared_use(s, "moon_lander.configuration.optional_field")?
+    let probe = std.meta.declared_use(s, "moon_lander.configuration.audit_field")?
+    let descend = std.meta.declared_use(s, "moon_lander.configuration.audit_nested")?
+    let unknown = std.meta.declared_use(s, "moon_lander.configuration.audit_keys")?
     let b = std.meta.builder(s)
+    let audit = std.meta.param(mut b, 2u32)
+    let checks: Vec<std.meta.Step> = []
+    let names: Vec<str> = []
     let snapshot = std.meta.param(mut b, 0u32)
     let section = std.meta.param(mut b, 1u32)
     let inits: Vec<std.meta.FieldInit> = []
     let updates: Vec<std.meta.Step> = []
     for f in fields {
         let key = std.meta.str_lit(mut b, f.name)
+        let child = std.meta.has_impl(s, f.ty)
+        names.push(f.name.clone())
+        let inspect = if child { descend } else { probe }
+        let needed = std.meta.bool_lit(mut b, f.default is .Required && std.meta.instance_item(s, f.ty, "std.Option") is .None)
+        let check: std.meta.Expr = quote { $inspect::<$(f.ty)>($snapshot, $section, $key, $needed, mut $audit) }
+        checks.push(.Do { expr: check })
         if f.default is .Required {
-            let call: std.meta.Expr = quote { $required::<$(f.ty)>($snapshot, $section, $key) }
+            let call: std.meta.Expr = if child {
+                quote { $nested::<$(f.ty)>($snapshot, $section, $key) }
+            } else if std.meta.instance_item(s, f.ty, "std.Option") is .Some(inner) {
+                quote { $optional::<$inner>($snapshot, $section, $key) }
+            } else { quote { $required::<$(f.ty)>($snapshot, $section, $key) } }
             let value: std.meta.Expr = quote { $call? }
             inits.push(std.meta.FieldInit { name: f.name.clone(), value })
         } else {
             let record = std.meta.local(mut b, "record")
             let slot = std.meta.field_expr(mut b, record, f.name)
-            let call: std.meta.Expr = quote { $patch::<$(f.ty)>(mut $slot, $snapshot, $section, $key) }
+            let assign = if child { update } else { patch }
+            let call: std.meta.Expr = quote { $assign::<$(f.ty)>(mut $slot, $snapshot, $section, $key) }
             let expr: std.meta.Expr = quote { $call? }
             updates.push(.Do { expr })
         }
@@ -50,5 +78,11 @@ priv fn derive_bind(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.
     for update in updates { steps.push(update.clone()) }
     let record = std.meta.local(mut b, "record")
     let body = std.meta.seq(mut b, steps, record)
-    std.meta.emit(b, [std.meta.ImplFn { name: "from_section", overflow: .Default, body }])
+    let keys = std.meta.str_lit(mut b, std.text.join(names, "|"))
+    let finish: std.meta.Expr = quote { $unknown($snapshot, $section, $keys, mut $audit) }
+    let audit_body = std.meta.seq(mut b, checks, finish)
+    std.meta.emit(b, [
+        std.meta.ImplFn { name: "audit_section", overflow: .Default, body: audit_body },
+        std.meta.ImplFn { name: "from_section", overflow: .Default, body },
+    ])
 }

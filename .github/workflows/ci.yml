@@ -244,6 +244,26 @@ jobs:
             test ! -e events.jsonl.3
           done
 
+      - name: Check a standalone settings consumer
+        shell: bash
+        run: |
+          repo="$(git rev-parse --show-toplevel)"
+          rev="$(git rev-parse HEAD)"
+          consumer="$(mktemp -d)"
+          cp examples/settings/{main,hosting_tests}.blood "$consumer/"
+          cd "$consumer"
+          printf '%s\n' 'Package { name: "settings", caps: [.Scheduler, .Stdio] }' > package.blood
+          export BLOOD_PKG_ALLOW_LOCAL=1
+          blood pkg add "file://$repo" --rev "$rev" --path pkg/moon_lander
+          blood pkg add "file://$repo" --rev "$rev" --path pkg/moon_lander.tasks --caps Scheduler
+          blood pkg add "file://$repo" --rev "$rev" --path pkg/moon_lander.formats
+          blood --frozen check
+          blood --frozen test --engine native
+          blood --frozen build settings.main --release -o "$RUNNER_TEMP/settings"
+          for width in 1 4; do
+            BLOOD_THREADS="$width" "$RUNNER_TEMP/settings" | grep -Fx 'Port 81 -> 82 (revision 2)'
+          done
+
       - name: Verify the Blood Web documentation
         working-directory: site
         run: |

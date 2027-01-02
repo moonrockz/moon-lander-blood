@@ -95,3 +95,22 @@ test "trace identifies a decode failure without echoing the rejected value" {
         assert std.sys.Stdio.Capture.stderr_text()? == "[hello] config.binding.decode\nExpected text at greeting.name from HELLO_GREETING__NAME\n"
     }
 }
+
+@derive(moon_lander.configuration.Bind)
+priv struct Login { priv password: moon_lander.configuration.SecretRef }
+
+test "only the explicit provider reads the selected environment variable" {
+    let snapshot = moon_lander.configuration.merge("hello", [
+        .Toml { source: .Defaults, text: r#"database.password = { "$env" = "DATABASE_PASSWORD" }"# },
+    ])?
+    let database = snapshot.bind<Login>("database")?
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("DATABASE_PASSWORD", "example")
+        let secret = database.password.resolve { request =>
+            if request is .Env("DATABASE_PASSWORD") {
+                std.sys.Env.var_non_empty("DATABASE_PASSWORD")
+            } else { .None }
+        }?
+        assert secret.expose() == "example" && "$secret" == "<redacted>"
+    }
+}

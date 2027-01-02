@@ -3,7 +3,8 @@ namespace moon_lander.configuration
 /// A rejected value. Keep the reason independent of the raw setting.
 pub struct InvalidValue { pub reason: str }
 
-/// Scalar decoders receive a typed value, preserving TOML and JSON distinctions.
+/// Field decoders receive a typed value, preserving TOML and JSON distinctions.
+@deriver(moon_lander.configuration.derive_decode, uses: [moon_lander.configuration.enum_name, moon_lander.configuration.InvalidValue])
 pub trait Decode {
     fn decode_setting(value: Value) -> Self from {} fails { InvalidValue }
 }
@@ -69,6 +70,7 @@ pub fn BindingError.message(error: BindingError) -> str {
         .Decode { path, reason, sources } => {
             let labels: Vec<str> = []
             for source in sources { labels.push(source.label()) }
+            if labels.is_empty() { return "$reason at $path" }
             "$reason at $path from ${std.text.join(labels, ", ")}"
         },
         .Validation(issues) => {
@@ -123,7 +125,19 @@ priv fn field_at(node: Branch, parts: [str], path: str) -> Option<Setting> fails
 }
 
 priv fn read_field<T: Decode>(snapshot: Snapshot, path: str) -> Option<T> fails { BindingError } {
-    let .Some(entry) = field_at(snapshot.root, path.split("."), path)? else { return .None }
+    let parts = path.split(".")
+    let setting = field_at(snapshot.root, parts, path) catch {
+        error => {
+            if error is .Decode { sources, .. } && snapshot.value_at(parts) is .Some(table) && table is .Object {
+                let decoded = T.decode_setting(table) catch {
+                    InvalidValue { reason } => fail .Decode { path: path.clone(), reason, sources: sources.clone() },
+                }
+                return .Some(decoded)
+            }
+            fail error
+        },
+    }
+    let .Some(entry) = setting else { return .None }
     let value = T.decode_setting(entry.value) catch {
         InvalidValue { reason } => fail .Decode { path: path.clone(), reason, sources: [entry.source.clone()] },
     }
@@ -161,4 +175,27 @@ pub fn Snapshot.bind<T: Bind>(
         if !issues.is_empty() { fail .Validation(issues) }
     }
     record
+}
+
+/// Decode enum names exactly without including rejected text in diagnostics.
+priv fn derive_decode(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    std.meta.check_target_non_generic(s, "moon_lander.configuration.Decode")?
+    let .Enum { variants, .. } = std.meta.def_info(s, s.target).shape else {
+        fail std.meta.Refused { field: "", reason: "Decode requires a fieldless enum" }
+    }
+    let b = std.meta.builder(s)
+    let value = std.meta.param(mut b, 0u32)
+    let target = s.target
+    let body: std.meta.Expr = quote { fail moon_lander.configuration.InvalidValue { reason: "Expected a known enum name" } }
+    for variant in variants {
+        if !variant.fields.is_empty() { fail std.meta.Refused { field: variant.name.clone(), reason: "Expected a unit variant" } }
+        let name = variant.name.clone()
+        let literal = name.clone()
+        body = quote { if moon_lander.configuration.enum_name($value, $literal) { $target.$name {} } else { $body } }
+    }
+    std.meta.emit(b, [std.meta.ImplFn { name: "decode_setting", overflow: .Default, body }])
+}
+
+pub fn enum_name(value: Value, name: str) -> bool {
+    value is .Text(text) && text == name
 }

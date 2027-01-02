@@ -1,0 +1,25 @@
+namespace moon_lander.options
+
+@derive(Copy, moon_lander.configuration.Bind)
+priv struct Database { priv port: u16 }
+
+test "@case.options.named Resolve independent named options" {
+    let snapshot = moon_lander.configuration.merge("app", [
+        .Toml { source: .Defaults, text: "db.primary.port=1\ndb.replica.port=2" },
+    ])?
+    let schema = Schema<Database> { section: "db" }
+    let .Ok(names) = schema.named(snapshot) else { assert false; return }
+    assert names.get("replica")?.port == 2 && names.get("primary")?.port == 1
+    assert (try names.get("other")) is .Err(MissingName { name: "other" })
+}
+
+test "malformed named sections reject the whole set with their sources" {
+    let snapshot = moon_lander.configuration.merge("app", [
+        .Toml { source: .File("app.toml"), text: "db.primary.port=1\ndb.replica=2\ndb.archive.port=false" },
+    ])?
+    let schema = Schema<Database> { section: "db" }
+    let .Err(errors) = schema.named(snapshot) else { assert false; return }
+    assert errors.len() == 2
+    assert errors[0].message().contains("db.archive.port from app.toml")
+    assert errors[1].message() == "Expected a named section at db.replica from app.toml"
+}

@@ -1,0 +1,39 @@
+namespace settings
+
+priv service Current { fn port() -> u16 }
+priv layer Fixed(value: Application): Current { fn port() -> u16 { value.database.port } }
+priv fn serve() -> u16 needs { Current } { Current.port() }
+
+test "prepare validates before admission and provides typed options to the command" {
+    let calls: Vec<u16> = []
+    for port in [0u16, 81u16] {
+        let snapshot = source(port)?
+        let host = moon_lander.hosting.Host.new<()>()
+        let outcome = host.run<(), Application>(
+            { => match move schema().bind(snapshot) {
+                .Err(errors) => .Err(.Configuration(errors[0].message())),
+                .Ok(options) => .Ok(options.get()),
+            } },
+            { _, _ => () },
+            { _, _, _ => .Ok(()) },
+            { run =>
+                provide { Fixed(run.services) } { calls.push(serve()) }
+                .Ok(())
+            },
+        )
+        if port == 0 { assert outcome.code == 2 && calls.is_empty() }
+        else { assert outcome.code == 0 && calls == [81] }
+    }
+}
+
+test "invalid reload keeps the options selected at startup" {
+    let options = schema()
+    let monitor = moon_lander.tasks.OptionsMonitor.new(options.bind(source(81)?))?
+    defer monitor.close()
+    let invalid = options.bind(source(0)?)
+    assert (try monitor.reload(1, move invalid) { _ => assert false }) is .Err(.Invalid)
+    let active = monitor.snapshot()
+    assert active.revision == 1 && active.value.database.port == 81
+    assert active.value.tags == ["primary", "audit"]
+    assert active.value.token is .Env("TOKEN")
+}

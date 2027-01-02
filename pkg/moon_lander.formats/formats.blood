@@ -1,0 +1,58 @@
+namespace moon_lander.formats
+
+@derive(Copy)
+priv struct InvalidYaml {}
+
+priv fn scalar(doc: yaml.Doc, id: yaml.NodeId) -> moon_lander.configuration.Value fails { InvalidYaml } {
+    let .Some(text) = doc.as_str(id) else { fail InvalidYaml {} }
+    if doc.scalar_style(id) == .Plain {
+        if doc.is_null(id) { return .Null }
+        if doc.as_bool(id) is .Some(flag) { return .Boolean(flag) }
+        if doc.as_i64(id) is .Some(n) { return .Integer(n) }
+        if doc.as_f64(id) is .Some(n) { return .Float(n) }
+    }
+    .Text(text)
+}
+
+priv fn node(doc: yaml.Doc, id: yaml.NodeId, depth: u64) -> moon_lander.configuration.Value fails { InvalidYaml } {
+    if depth > 128 || doc.tag(id) is .Some || doc.anchor(id) is .Some { fail InvalidYaml {} }
+    if doc.kind(id) == .Scalar { return scalar(doc, id)? }
+    let next = doc.first_child(id)
+    if doc.kind(id) == .Seq {
+        let items: Vec<moon_lander.configuration.Value> = []
+        while next is .Some(child) {
+            items.push(node(doc, child, depth + 1)?)
+            next = doc.next_child(id, child)
+        }
+        return .Array(items)
+    }
+    if doc.kind(id) != .Map { fail InvalidYaml {} }
+    let fields: Vec<(str, moon_lander.configuration.Value)> = []
+    while next is .Some(key) {
+        if doc.kind(key) != .Scalar || doc.tag(key) is .Some || doc.anchor(key) is .Some { fail InvalidYaml {} }
+        let .Some(name) = doc.as_str(key) else { fail InvalidYaml {} }
+        let .Some(child) = doc.next_child(id, key) else { fail InvalidYaml {} }
+        fields.push((name, node(doc, child, depth + 1)?))
+        next = doc.next_child(id, child)
+    }
+    .Object(fields)
+}
+
+pub fn yaml_layer(source: moon_lander.configuration.Source, text: str)
+    -> moon_lander.configuration.Layer fails { moon_lander.configuration.Error } {
+    let doc = yaml.Doc.parse(text, .{ allow_duplicate_keys: false }) catch { _ => fail .InvalidDocument(source.clone()) }
+    let .Some(root) = doc.root_id() else { fail .InvalidDocument(source.clone()) }
+    if doc.doc_count() != 1 || doc.kind(root) != .Map { fail .InvalidDocument(source.clone()) }
+    let document = node(doc, root, 0) catch { _ => fail .InvalidDocument(source.clone()) }
+    .Parsed { source: source.clone(), document }
+}
+
+/// Extension-based selection for explicitly ordered files. No implicit discovery.
+pub fn document(path: str, text: str) -> moon_lander.configuration.Layer fails { moon_lander.configuration.Error } {
+    let source = moon_lander.configuration.Source.File(path.clone())
+    let name = std.text.ascii_lower_str(path)
+    if name.ends_with(".toml") { return .Toml { source, text: text.clone() } }
+    if name.ends_with(".json") { return moon_lander.configuration.Layer.json(source, text)? }
+    if name.ends_with(".yaml") || name.ends_with(".yml") { return yaml_layer(source, text)? }
+    fail .UnsupportedFile(path.clone())
+}

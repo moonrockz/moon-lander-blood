@@ -1,6 +1,6 @@
 Package {
     name: "receipts"
-    version: "0.16.0"
+    version: "0.17.0"
     entry: "receipts.main"
     caps: [.Scheduler, .Stdio]
     deps: [Dep { name: "moon_lander", source: .Path { path: "../../pkg/moon_lander" } }]

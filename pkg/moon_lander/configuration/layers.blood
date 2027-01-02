@@ -37,7 +37,8 @@ pub fn merge(app: str, layers: [Layer], policy: MergePolicy = .{}) -> Snapshot f
             },
             .Parsed { source, document } => {
                 if !(document is .Object) { fail .InvalidDocument(source.clone()) }
-                let _ = overlay(mut snapshot.root, [], document, source, rank, policy, true)
+                let checked = normalize(document, source, "", true)?
+                let _ = overlay(mut snapshot.root, [], checked, source, rank, policy, true)
                 rank = rank + 1
             },
             .Environment(vars) => {
@@ -94,4 +95,24 @@ pub fn Snapshot.value_at(snapshot: Snapshot, parts: [str]) -> Option<Value> {
 priv fn is_atomic(policy: MergePolicy, value: Value) -> bool {
     if policy.atomic is .Some(check) { return check(value) }
     false
+}
+
+/// Parse strict JSON without a filesystem dependency. Merge validates the root and markers.
+pub fn Layer.json(source: Source, text: str) -> Layer fails { Error } {
+    let value = std.json.Value.parse(text) catch { _ => fail .InvalidDocument(source.clone()) }
+    .Parsed { source: source.clone(), document: json_value(value) }
+}
+
+/// Convert one explicit dotted key and typed argument to a layer. Later arguments win.
+pub fn Layer.argument(path: str, value: Value) -> Layer fails { Error } {
+    let parts = path.split(".")
+    if path.is_empty() || parts.contains("") || parts.len() > 128 { fail control("command line", path, "invalid path") }
+    let document = value.clone()
+    let i = parts.len()
+    while i > 0 {
+        i = i - 1
+        if parts[i].starts_with(r#"$"#) { fail control("command line", path, "reserved key") }
+        document = .Object([(parts[i].clone(), move document)])
+    }
+    .Parsed { source: .Named("command line"), document }
 }

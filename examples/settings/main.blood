@@ -1,0 +1,54 @@
+namespace settings
+
+@derive(Copy, moon_lander.configuration.Bind)
+priv struct Database { priv port: u16 }
+
+@derive(moon_lander.configuration.Bind)
+priv struct Application {
+    priv database: Database
+    priv token: moon_lander.configuration.SecretRef
+    priv tags: Vec<str>
+}
+
+priv fn source(port: u16) -> moon_lander.configuration.Snapshot fails { moon_lander.configuration.Error } {
+    let base = moon_lander.formats.document("app.yml", r#"app:
+  tags: [primary, audit]
+  token: { $env: TOKEN }
+"#)?
+    let local = moon_lander.formats.document("local.json", r#"{"app":{"database":{"port":80}}}"#)?
+    let flag = moon_lander.configuration.Layer.argument("app.database.port", .Integer(port.to_i64()))?
+    moon_lander.configuration.merge("app", [base, local, flag])?
+}
+
+priv fn rules(app: Application) -> Vec<moon_lander.configuration.Violation> {
+    if app.database.port == 0 {
+        return [.{ fields: ["database.port"], message: "Port must be positive" }]
+    }
+    []
+}
+
+priv fn schema() -> moon_lander.options.Schema<Application> {
+    .{ section: "app", unknown: .Reject, validate: .Some(rules) }
+}
+
+priv fn report() -> str fails { moon_lander.configuration.Error, moon_lander.tasks.ReloadError } {
+    let options = schema()
+    let monitor = moon_lander.tasks.OptionsMonitor.new(options.bind(source(81)?))?
+    defer monitor.close()
+    let old = monitor.snapshot()
+    let message = ""
+    let _ = monitor.reload(old.revision, options.bind(source(82)?)) { updated =>
+        message = "Port ${old.value.database.port} -> ${updated.value.database.port} (revision ${updated.revision})"
+    }?
+    message
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let message = report() catch {
+        _ => { std.sys.Stdio.eprintln("Could not update settings"); return 1 },
+    }
+    std.sys.Stdio.write_out("$message\n") catch {
+        _ => { std.sys.Stdio.eprintln("Could not write update"); return 1 },
+    }
+    0
+}

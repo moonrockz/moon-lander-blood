@@ -33,7 +33,7 @@ pub enum Error {
 pub fn Error.message(error: Error) -> str {
     match error {
         .InvalidApp => "Invalid application name",
-        .UnsupportedFile(path) => "Expected a .toml file, got $path",
+        .UnsupportedFile(path) => "Unsupported configuration file $path",
         .MissingFile(path) => "Configuration file $path was not found",
         .UnreadableFile(path) => "Cannot read configuration file $path",
         .InvalidToml { source, line, column } => "Invalid TOML in ${source.label()} at line $line, column $column",
@@ -46,7 +46,7 @@ pub fn Error.message(error: Error) -> str {
 /// Arrays are atomic. Objects inside them retain their member names and values.
 pub enum Value {
     Text(str), Boolean(bool), Integer(i64), Float(f64), DateTime(str),
-    JsonNumber(str), Array(Vec<Value>), Object(Vec<(str, Value)>), Null,
+    Secret(SecretRef), JsonNumber(str), Array(Vec<Value>), Object(Vec<(str, Value)>), Null,
 }
 
 pub struct Setting { pub value: Value, pub source: Source }
@@ -116,7 +116,7 @@ priv fn overlay(
     } else if value is .Object(fields) && (root || !is_atomic(policy, value)) {
         // An ordinary empty table displaces an atomic table but keeps ordinary siblings.
         if fields.is_empty() {
-            if node.leaf is .Some(Setting { value: .Object, .. }) {
+            if node.leaf is .Some(Setting { value: .Object, .. }) || node.leaf is .Some(Setting { value: .Secret, .. }) {
                 node.leaf = .None
                 node.children = []
             }
@@ -173,16 +173,17 @@ priv fn apply_toml(
     let document = toml.parse(input) catch {
         toml.Error { line, col, .. } => fail .InvalidToml { source: source.clone(), line, column: col },
     }
+    let checked = normalize(toml_value(document), source, "", true)?
     let fields: Vec<(str, Value)> = []
     let controls: Option<Value> = .None
-    if document is .Table { entries } {
-        for entry in entries {
-            if snapshot.profiles is .Some(resolution) && entry.key == "profiles" {
+    if checked is .Object(entries) {
+        for (key, item) in entries {
+            if snapshot.profiles is .Some(resolution) && key == "profiles" {
                 if resolution.selector is .Disabled { continue }
                 if !standard { fail control(source.label(), "profiles", "requires standard primary") }
-                controls = .Some(toml_value(entry.value))
+                controls = .Some(item.clone())
             } else {
-                fields.push((entry.key.clone(), toml_value(entry.value)))
+                fields.push((key.clone(), item.clone()))
             }
         }
     }

@@ -1,4 +1,4 @@
-# Moon-Lander 0.16.0 coverage on Blood 0.0.30
+# Moon-Lander 0.17.0 coverage on Blood 0.0.30
 
 ## Verify the binding
 
@@ -31,7 +31,12 @@ Gherkin steps or establish parity with another language.
 | [Worker dependencies](../pkg/moon_lander.tasks/workers_tests.blood) | `@case.services.workers` in `services.feature` |
 | [Ordered layers](../pkg/moon_lander/configuration/layers_tests.blood) | All six `@case.layers.*` examples in `layers.feature` |
 | [Configuration](../pkg/moon_lander/configuration/configuration_tests.blood) | All nine `@case.config.*` examples in `configuration.feature` |
-| [Typed binding](../pkg/moon_lander/configuration/binding_tests.blood) | All nine `@case.binding.*` examples in `binding.feature` |
+| [Typed binding](../pkg/moon_lander/configuration/binding_tests.blood) | The nine original `@case.binding.*` examples in `binding.feature` |
+| [Structured binding](../pkg/moon_lander/configuration/structured_tests.blood) | `@case.binding.nested` and `@case.binding.collect` in `options.feature` |
+| [Documents and flags](../pkg/moon_lander.formats/formats_tests.blood) | `@case.formats.mixed` |
+| [Secret references](../pkg/moon_lander/configuration/secrets_tests.blood) | `@case.secrets.ordinary`, `@case.secrets.replace`, `@case.secrets.invalid` |
+| [Named options](../pkg/moon_lander/options/options_tests.blood) | `@case.options.named` |
+| [Explicit reload](../pkg/moon_lander.tasks/options_tests.blood) | `@case.reload.commit` |
 | [Time limits](../pkg/moon_lander/configuration/time_limit_tests.blood) | All five `@case.time-limits.*` examples in `time_limits.feature` |
 | [Profiles](../pkg/moon_lander/configuration/profiles_tests.blood) | All six `@case.profiles.*` examples in `profiles.feature` |
 | [Mediator](../pkg/moon_lander/mediator/mediator_tests.blood) | `@case.j2.reply`, `@case.j2.reject` and `@case.j2.nested` in `messaging.feature` |
@@ -83,7 +88,7 @@ one-slot queue and retries a read only after a confirmed restart. Latches
 keep a handler busy to test both admission and reply deadlines. Other tests
 cancel blocked sends, recovery delays, retry waits and active gathers.
 
-All 88 required cases in the pinned suite pass. The shipment test checks
+All 96 required cases in the pinned suite pass. The shipment test checks
 the checkpoint after the wake and again when the host reports it has stopped.
 Additional [replay tests](../pkg/moon_lander/eventing/replay_tests.blood)
 cover non-contiguous positions, restart after a failed save, malformed
@@ -149,17 +154,21 @@ synchronization where appropriate.
 
 Configuration supports inline defaults, a primary TOML file, adjacent
 deployment and profile TOML files and prefixed environment variables.
-Discovery is opt-in and confined to the primary directory. The explicit
-layer API also accepts decoded objects, with application-defined order,
-atomic table selection and variable exclusions. The [layers app](../examples/layers)
-uses Blood’s YAML library to read a single mapping with nested maps and
-text scalars. Workspace search and general-purpose YAML decoding remain
-application concerns. App names use
-ASCII letters, digits, underscores and hyphens. Environment paths accept
-up to 128 segments.
-Derived binding supports non-generic records with named scalar fields.
-Applications supply validation rules and decoders for additional types.
-Decoding reports the first invalid field. Validation collects all failed rules.
+Discovery is opt-in and confined to the primary directory. Explicit layers also support JSON, typed flags and the optional
+[formats package](../pkg/moon_lander.formats) for YAML. YAML supports a
+single mapping without tags or anchors, up to 128 levels deep. Workspace
+search remains application-owned. Environment paths accept up to 128
+segments. App names use ASCII letters, digits, underscores and hyphens.
+
+Derived binding supports non-generic named records and fieldless enums.
+Optional, list and map elements need a `Decode` implementation. The first
+invalid item stops decoding its collection. Use `checked` for independent
+field errors and unknown keys. Secret providers and reload triggers
+belong to the application. The [settings app](../examples/settings)
+demonstrates validation before host admission and manual reload.
+The monitor accepts one validated value per revision. Reuse the same schema
+on every update. No filesystem watcher or provider execution is implicit.
+
 Time limits parse to whole milliseconds. The tasks package enforces handler
 and ordered subscriber limits. Supervised shutdown uses one separate grace
 period. It cannot forcibly terminate blocked native calls. Workers run once

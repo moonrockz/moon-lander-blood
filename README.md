@@ -1,6 +1,6 @@
 # Moon-Lander for Blood
 
-`moon_lander` 0.16.0 provides an application host, scoped dependencies, typed configuration,
+`moon_lander` 0.17.0 provides an application host, scoped dependencies, typed configuration,
 request dispatch, notification publication, checkpointed event processing,
 diagnostics and structured logging.
 Optional packages add OPA Rego policy gating, process signals, supervised shutdown, deadlines, concurrent delivery, worker scopes, local actors and rolling log files.
@@ -23,7 +23,8 @@ to run the site locally.
 
 Install the core package at `pkg/moon_lander` for hosting, service lifetimes, configuration,
 requests, ordered publication, eventing, diagnostics and logging. Add the optional
-`pkg/moon_lander.tasks` package for supervision, deadlines, cancellation, concurrent publication, worker scopes and bounded log delivery.
+`pkg/moon_lander.tasks` package for supervision, deadlines, cancellation, concurrent publication, worker scopes, options reload and bounded log delivery.
+Add `pkg/moon_lander.formats` for YAML and selection by file extension.
 Use `pkg/moon_lander.sinks` for console and file writers.
 Use `pkg/moon_lander.actors` for local workers, bounded queues, recovery and parallel gathers.
 Use `pkg/moon_lander.policy` for pure OPA Rego authorization gates powered by
@@ -37,6 +38,8 @@ the core and tasks packages. Only the process driver needs a Process grant.
 | [`moon_lander.process`](pkg/moon_lander.process) | `options`, `supervise`, `Report.code`, `Report.log` | [Run a long-lived daemon](examples/daemon/main.blood) |
 | [`moon_lander.services`](pkg/moon_lander/services) | `scoped`, `Failure` | [Supply a test provider](examples/quickstart/services.blood) |
 | [`moon_lander.configuration`](pkg/moon_lander/configuration) | `load`, `resolve`, `merge`, `Snapshot.keys`, `Snapshot.bind` | [Bind server settings](examples/quickstart/configuration.blood) or [inspect an extension table](examples/layers/main.blood) |
+| [`moon_lander.formats`](pkg/moon_lander.formats) | `document`, `yaml_layer` | [Combine YAML, JSON and typed flags](examples/settings/main.blood) |
+| [`moon_lander.options`](pkg/moon_lander/options) | `Schema.bind`, `Schema.named`, `Options.get` | [Validate during host preparation](examples/settings/hosting_tests.blood) |
 | [`moon_lander.mediator`](pkg/moon_lander/mediator) | `send`, `Middleware`, `Topic.publish` | [Send a request or publish a notification](examples/quickstart/mediator.blood) |
 | [`moon_lander.policy`](pkg/moon_lander.policy) | `Gate.compile`, `Gate.enforce`, `authorize`, `from_error` | [Gate commands with Rego](examples/gate/main.blood) |
 | [`moon_lander.diagnostics`](pkg/moon_lander/diagnostics) | `Code.parse`, `from_config`, `from_binding` | [Match a configuration failure](examples/quickstart/diagnostics.blood) |
@@ -287,9 +290,14 @@ Supply `Layer.Toml` with text and a source, `Layer.Parsed` with a decoded
 Each layer takes precedence over earlier layers. Place an environment layer
 wherever variables should apply. Explicit layers skip file and profile
 discovery. Use `Source.Named("command line")` for an application-defined origin.
-The example's YAML adapter accepts nested mappings with text values. The
-application owns parsing and validation for other formats. Only this example
-depends on Blood's `yaml` library.
+The example implements a custom YAML adapter for text-only mappings.
+For typed documents, use the [settings example](examples/settings/main.blood).
+The optional `moon_lander.formats.document(path, text)` selects TOML, JSON or
+YAML by extension. Supply one YAML mapping with typed scalars, lists and
+nested mappings. Duplicate keys, tags and anchors fail. Quoted numbers
+stay text. Core also offers `Layer.json(source, text)` and
+`Layer.argument("app.database.port", .Integer(81))?`. The application
+reads files, parses arguments and chooses the layer order.
 
 For an extension with unknown settings, call
 `snapshot.keys(["codegen", "avro"])` to get sorted immediate keys or
@@ -306,10 +314,49 @@ and `load`. Exclusions apply before selector lookup and variable decoding.
   `TOOL_WORKSPACE` leaves `TOOL_WORKSPACE__PORT` available.
 - `ignored_prefixes` skips whole families such as `TOOL_LOG_`.
 - `atomic` accepts a predicate on incoming tables below the document root.
-  A match replaces the old subtree with a single setting. The [quickstart](examples/quickstart/configuration.blood)
-  treats a table containing only a text field named `env` as one value.
-  Atomic values retain their contents. Applications control secret resolution
-  and redaction. Avoid logging complete snapshots.
+  A match replaces the old subtree with a single setting. Application-defined
+  atomic values retain their contents. Avoid logging complete snapshots.
+
+### Use marked secret references
+
+The suite adopts the syntax proposed in [Morphir #1231](https://github.com/finos/morphir/issues/1231).
+In TOML, quote the marker key.
+
+```toml
+[database]
+password = { "$env" = "DATABASE_PASSWORD" }
+certificate = { "$file" = "/run/secrets/client.pem" }
+token = { "$command" = ["credentials", "read", "database"] }
+key = { "$keyring" = { service = "database", account = "app" } }
+```
+
+Each marked object is one unresolved leaf. The winning reference replaces
+the entire earlier value. Use the same keys in JSON and YAML. Ordinary
+`file`, `env`, `command` and `keyring` settings still merge normally.
+Only root `$schema` is ignored. Other unknown dollar-prefixed keys, mixed
+objects and invalid payloads fail before any later layer can hide them.
+
+Bind the field as `moon_lander.configuration.SecretRef`. Supply a provider
+to `resolve` only when the application needs the value. For instance, a
+provider can allow just one variable.
+
+```blood
+let secret = database.password.resolve { request =>
+    if request is .Env("DATABASE_PASSWORD") {
+        std.sys.Env.var_non_empty("DATABASE_PASSWORD")
+    } else { .None }
+}?
+```
+
+No file, process, environment or keyring access occurs during binding.
+The provider controls which requests it permits. Missing or empty values
+fail with `Unavailable`. Display hides both reference and secret. Pass
+`secret.expose()` only to the intended consumer and keep it out of logs.
+
+**Upgrading from 0.16.0.** Reserve dollar-prefixed keys for the forms above.
+Handle `Value.Secret` in exhaustive matches. Derived `Bind` implementations
+generate the new `audit_section` method. Handwritten implementations must
+supply it for aggregate checking.
 
 **Upgrading from 0.10.0.** Include `Source.Named` and `Error.InvalidDocument`
 in exhaustive matches. A decoded non-table root produces
@@ -396,8 +443,12 @@ Call `settings.bind<Server>("server")?` after loading the snapshot. Extra keys
 are ignored. Missing fields use their declared defaults or fail with
 `BindingError.Missing`. An invalid value fails decoding even if a default
 exists. For example, a TOML port must be an integer. Built-in decoders cover
-`str`, `bool`, `i64`, `u16` and `TimeLimit`. Implement
-`moon_lander.configuration.Decode` for custom field types.
+`str`, `bool`, `i64`, `u16`, `TimeLimit` and `SecretRef`. Derive `Bind` on
+each nested record. Derive `moon_lander.configuration.Decode` on payload-free
+enums for exact variant names. `Option<T>`, `Vec<T>` and `Map<str, T>`
+accept elements implementing `Decode`. Map keys retain literal dots.
+Use `settings.checked<Server>("server", .Reject, .Some(validate))` to
+collect independent field errors and unexpected keys together.
 
 Pass `.Some(validate)` as the second argument to check a decoded record.
 The validator returns a vector of `Violation` values, each with a message
@@ -415,6 +466,38 @@ using short units or lowercase full names. `TimeLimit.parse("1m 30.5s")?`
 yields 90500 milliseconds and renders as `1m30s500ms` with `canonical()`.
 The valid range is 1 through 2147483647 whole milliseconds. Each part
 must be exact. Parsing a duration does not schedule or enforce a deadline.
+
+### Validate at startup and reload explicitly
+
+Use `moon_lander.options.Schema<T>` from core to keep the section, unknown-key
+policy and validator together. Call `schema.bind(snapshot)` during preparation
+and pass the result of `options.get()` to a service only on success.
+The [host test](examples/settings/hosting_tests.blood) supplies the record
+through a Blood layer and checks that an invalid port prevents execution.
+
+For a collection such as `db.primary` and `db.replica`, call `schema.named(snapshot)`
+with section `db`. All children must pass. Select `names.get("replica")?`
+or handle `MissingName`. Names must be nonempty and cannot contain dots.
+
+Install core, formats and tasks at the same revision for the full example.
+Grant Scheduler to the application and tasks, and Stdio to the application.
+
+```sh
+blood_local pkg add https://github.com/moonrockz/moon-lander-blood.git --branch main --path pkg/moon_lander
+blood_local pkg add https://github.com/moonrockz/moon-lander-blood.git --branch main --path pkg/moon_lander.formats
+blood_local pkg add https://github.com/moonrockz/moon-lander-blood.git --branch main --path pkg/moon_lander.tasks --caps Scheduler
+```
+
+From this checkout run `blood_local run settings.main`. It prints
+`Port 81 -> 82 (revision 2)`. The first validated options start at
+revision 1. Capture `monitor.snapshot()` once per operation. Rebuild the
+layers and bind with the same schema before calling `reload` with the
+observed revision. Parse failures stop before reload. Invalid candidates
+and stale revisions preserve the active value and skip the callback.
+Each successful call publishes atomically and invokes its callback outside
+the lock. Concurrent callbacks can overlap. Use the revision to track
+ordering. Call `close` after all users finish. The application triggers
+reloads explicitly.
 
 ### Trace startup and diagnose a failed configuration
 
@@ -685,7 +768,7 @@ cd "$consumer"
 cat > package.blood <<'BLOOD'
 Package {
     name: "shipping"
-    version: "0.16.0"
+    version: "0.17.0"
     toolchain: "0.0.30"
     caps: []
 }
