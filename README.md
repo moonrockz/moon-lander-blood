@@ -1,9 +1,9 @@
 # Moon-Lander for Blood
 
-`moon_lander` 0.12.0 provides an application host, scoped dependencies, typed configuration,
+`moon_lander` 0.13.0 provides an application host, scoped dependencies, typed configuration,
 request dispatch, notification publication, checkpointed event processing,
 diagnostics and structured logging.
-Optional packages add deadlines, concurrent delivery, worker scopes and local actors.
+Optional packages add supervised shutdown, deadlines, concurrent delivery, worker scopes and local actors.
 The [Moon-Lander Suite](https://github.com/moonrockz/moon-lander-suite)
 owns the hosting model in `kb/hosting.md`, the portable requirements in
 `kb/contracts.md` and the scenarios in `conformance/kit/`.
@@ -23,7 +23,7 @@ to run the site locally.
 
 Install the core package at `pkg/moon_lander` for hosting, service lifetimes, configuration,
 requests, ordered publication, eventing, diagnostics and logging. Add the optional
-`pkg/moon_lander.tasks` package for deadlines, cancellation, concurrent publication and worker scopes.
+`pkg/moon_lander.tasks` package for supervision, deadlines, cancellation, concurrent publication and worker scopes.
 Use `pkg/moon_lander.actors` for local workers, schedules and bounded gather.
 Each optional package depends directly on the core.
 
@@ -36,13 +36,17 @@ Each optional package depends directly on the core.
 | [`moon_lander.diagnostics`](pkg/moon_lander/diagnostics) | `Code.parse`, `from_config`, `from_binding` | [Match a configuration failure](examples/quickstart/diagnostics.blood) |
 | [`moon_lander.logging`](pkg/moon_lander/logging) | `Logger.write`, `Logger.report`, `Event.all_properties` | [Capture a build event](examples/quickstart/logging.blood) |
 | [`moon_lander.eventing`](pkg/moon_lander/eventing) | `Reactor.new`, `Reactor.drive`, `Backoff.delay_ms` | [Fulfill an order](examples/quickstart/eventing.blood) or [replay payments](examples/receipts/main.blood) |
-| [`moon_lander.tasks`](pkg/moon_lander.tasks) | `run_workers`, `send`, `publish`, `publish_concurrent` | [Share a ledger](examples/jobs/main.blood), [limit one subscriber](examples/builds/deadlines/main.blood) or [notify all concurrently](examples/builds/main.blood) |
+| [`moon_lander.tasks`](pkg/moon_lander.tasks) | `supervise`, `run_workers`, `send`, `publish`, `publish_concurrent` | [Supervise workers](examples/jobs/supervised/main.blood), [share a ledger](examples/jobs/main.blood), [limit one subscriber](examples/builds/deadlines/main.blood) or [notify all concurrently](examples/builds/main.blood) |
 | [`moon_lander.actors`](pkg/moon_lander.actors) | `System.run`, `Pool.next`, `Schedule.exponential`, `gather` | [Route jobs to two workers](examples/workers/main.blood) |
 
 Use `blood map 'moon_lander.*' --sig` from the workspace to browse the API.
 Narrow the pattern to a namespace such as `'moon_lander.configuration.*'`.
 Add a namespace when its first capability ships. Keep shared requirements
 and pending features in the suite.
+
+**Upgrading from 0.12.0** requires two new arms in exhaustive matches on
+`moon_lander.hosting.Stage`. Handle `Worker(index)` and `Shutdown` for
+supervised runs. The existing `Host.run` signature is unchanged.
 
 **Upgrading from 0.1.0** is a source change. Prefix `Host`, `Run`, `Outcome`,
 `Phase`, `Event`, `StopReason`, `Stage`, `Failure`, `RegistrationError` and
@@ -122,6 +126,44 @@ its zero-based input position. A worker that sees cancellation before
 acquisition returns `Skipped`. Admitted workers return `Finished(result)`
 and must cooperate with cancellation. A failed worker leaves its siblings
 running. All workers join before the call returns.
+
+### Supervise background workers until the command stops
+
+The [supervised jobs app](examples/jobs/supervised/main.blood) starts two
+consumers, waits for both to enter, then requests shutdown. The Stopping
+observer reads the number of workers whose cleanup has finished.
+
+```sh
+BLOOD_THREADS=1 blood_local run jobs.supervised.main
+BLOOD_THREADS=4 blood_local run jobs.supervised.main
+```
+
+Both runs print `2 workers joined before Stopping`.
+
+Use `moon_lander.tasks.supervise` for workers whose lifetime follows a host.
+Provide `std.tasks.PoolTasks` and a shareable `moon_lander.tasks.Worker`
+layer. Each invocation of `run(index)` owns a zero-based worker index.
+The command receives mutable prepared state. Workers access shared services
+through their layer. The driver validates the worker count (1 through 64)
+before preparation and admits work after the Started event.
+
+| First observation | Effect |
+| --- | --- |
+| Worker returns `Done` | That worker retires. The command and siblings continue. |
+| Command returns `Done` | Complete the run and cancel the workers. |
+| Either returns `Stop(code)` | Request shutdown with the optional exit code. |
+| Caller cancels the enclosing task scope | Request shutdown and propagate cancellation. |
+| Either returns a `HostError` | Cancel the group and identify the command or failing worker in `outcome.failures`. |
+
+Use cancellation-aware waits and return `Done` on an expected interruption.
+A later error still affects the exit code. The first cause remains available
+through `outcome.reason`.
+
+Pass a checked `TimeLimit` as the grace period. The clock starts with the
+first observed stop cause. Draining tasks, all shutdown hooks and the Stopped
+event share that budget. Expiry interrupts cooperative waits and adds one
+`Shutdown` failure. The driver attempts every eligible hook and joins all
+work even if a non-interruptible operation delays return beyond the deadline.
 
 ### Resolve a greeting during host preparation
 
@@ -477,7 +519,7 @@ cd "$consumer"
 cat > package.blood <<'BLOOD'
 Package {
     name: "shipping"
-    version: "0.12.0"
+    version: "0.13.0"
     toolchain: "0.0.30"
     caps: []
 }

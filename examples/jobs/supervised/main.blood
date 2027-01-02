@@ -1,0 +1,56 @@
+namespace jobs.supervised
+
+priv shareable service Fleet {
+    fn ready() -> bool
+    fn stopped() -> u64
+}
+
+priv fn close(move count: std.sync.Mutex<u64>) { let _ = count.into_inner() }
+priv fn retire(count: std.sync.Mutex<u64>) { count.with { n => n = n + 1 } }
+
+// A worker waits for more work until shutdown interrupts it.
+priv layer Consumers(count: u64): moon_lander.tasks.Worker, Fleet needs { std.tasks.Tasks } {
+    let started: std.sync.Latch = std.sync.Latch.new(count)
+    let finished: std.sync.Mutex<u64> = std.sync.Mutex.new(0u64)
+    defer close(move finished)
+    fn ready() -> bool { started.wait_timeout(std.time.seconds(5)) }
+    fn stopped() -> u64 { finished.with { n => n } }
+    fn run(index: u64) -> Result<moon_lander.tasks.WorkExit, moon_lander.hosting.HostError> {
+        defer retire(finished)
+        started.count_down()
+        loop {
+            std.tasks.sleep(std.time.seconds(30)) catch {
+                std.tasks.Cancelled {} => return .Ok(.Done),
+            }
+        }
+    }
+}
+
+priv fn demo(count: u64) -> u8 needs { std.tasks.Tasks, std.sys.Stdio, Fleet, moon_lander.tasks.Worker } {
+    let host = moon_lander.hosting.Host.new<()>()
+    let grace = moon_lander.configuration.TimeLimit.parse("2s") catch {
+        error => { std.sys.Stdio.eprintln("Invalid budget: $error"); return 2 },
+    }
+    let outcome = moon_lander.tasks.supervise<(), u64>(host, count, grace,
+        { => .Ok(0) },
+        { run, event => if event == .Stopping { run.services = Fleet.stopped() } },
+        { _, _, _ => .Ok(()) },
+        { _ =>
+            if !Fleet.ready() { return .Err(.Application("workers did not start")) }
+            .Ok(.Stop(.Some(0)))
+        },
+    ) catch {
+        error => { std.sys.Stdio.eprintln("Invalid worker count: $error"); return 2 },
+    }
+    for failure in outcome.failures { std.sys.Stdio.eprintln("$failure") }
+    let stopped = outcome.services ?? 0
+    std.sys.Stdio.write_out("$stopped workers joined before Stopping\n") catch {
+        _ => { std.sys.Stdio.eprintln("Could not write outcome"); return 1 },
+    }
+    outcome.code
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let count = 2u64
+    provide { std.tasks.PoolTasks, Consumers(count) } { demo(count) }
+}

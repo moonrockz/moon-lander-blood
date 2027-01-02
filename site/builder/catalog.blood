@@ -29,6 +29,7 @@ priv fn topics(page: Page) -> Vec<Topic> {
                 ("Event", "Started signals readiness. Stopping precedes cleanup and Stopped follows it. These events belong to the entire run."),
                 ("Event.log", "Send an Information event with a Phase property from the observer in Host.run. The application supplies the logger and sink."),
                 ("Run.on", "Attach a noncapturing listener to a lifetime event. Registering after the event fires invokes the listener immediately."),
+                ("Run.finish_work", "Used by supervised drivers to commit the first cause and retain late work failures before Stopping. Existing stop requests keep their cause."),
                 ("Run.reason", "Read the first cause of shutdown. Returns None while the run has no stop reason."),
                 ("Run.request_stop", "Request cooperative shutdown. Only the first request can choose an exit code. Passing None preserves the current code."),
                 ("Run.set_exit_code", "Select an application exit code without stopping. A recorded failure takes precedence over this code."),
@@ -37,7 +38,7 @@ priv fn topics(page: Page) -> Vec<Topic> {
                 ("Outcome", "Read the final services, stop reason, ordered failures and exit code. The host returns no services if preparation failed."),
                 ("StopReason", "The first cause is retained even when a later cleanup hook fails. Inspect failures as well as the reason."),
                 ("Failure", "Pairs the stage that failed with the error returned by application code. A run can report multiple failures."),
-                ("Stage", "Identify the preparation step, the command or the name and phase of a service hook."),
+                ("Stage", "Identify preparation, the command, a named hook and phase, a zero-based Worker index or Shutdown budget exhaustion."),
                 ("HostError", "Usage and Configuration select exit code 2. Other failures select 1. A successful run keeps the application code."),
             ] },
         ],
@@ -173,6 +174,11 @@ priv fn topics(page: Page) -> Vec<Topic> {
             ] },
         ],
         .Tasks => [
+            Topic { title: "Supervise a host", entries: [
+                ("supervise", "Provide the Tasks and Worker layers. Run one command with 1 to 64 workers after readiness. Join them before Stopping and apply the same grace period through Stopped."),
+                ("Worker", "Supply a shareable Blood layer. Its run method receives the zero-based index. Return a HostError to cancel the group and record the failing worker."),
+                ("WorkExit", "Done retires one worker or completes the command. Stop requests shutdown from either side with an optional exit code."),
+            ] },
             Topic { title: "Run workers with private dependencies", entries: [
                 ("run_workers", "Supply acquire, body and release for each zero-based index. All workers join before return. Only shareable services may cross into tasks."),
                 ("WorkerOutcome", "Skipped means cancellation was observed before acquisition. Finished holds the result of the worker scope, including any cleanup error."),
@@ -284,7 +290,7 @@ priv fn type_signature(d: Declaration, docs: TypeDocs, prefix: str) -> str {
             if !line.starts_with("  ") || line.starts_with("  priv ") { continue }
             let member = line.trim().replace(prefix, "")
             if d.kind == "struct" { members.push("    pub $member") }
-            else if d.kind == "trait" { members.push("    $member") }
+            else if d.kind == "trait" || d.kind == "service" { members.push("    $member") }
             else { members.push("    $member,") }
         }
         if !members.is_empty() {
@@ -336,7 +342,7 @@ priv fn catalog() -> Vec<Module> needs { std.sys.Process } fails { CatalogError 
     declarations.retain { d => d.visibility == "pub" && d.kind != "impl" }
     let args: Vec<str> = ["--frozen", "--json", "show", "--sig", "--docs"]
     for d in declarations {
-        if d.kind == "enum" || d.kind == "struct" || d.kind == "trait" { args.push(d.name.clone()) }
+        if d.kind == "enum" || d.kind == "struct" || d.kind == "trait" || d.kind == "service" { args.push(d.name.clone()) }
     }
     let docs = std.json.decode<TypeDocs>(inspect(move args)?) catch {
         _ => fail CatalogError { message: "Cannot decode Blood’s type documentation." },

@@ -1,0 +1,234 @@
+namespace moon_lander.tasks
+
+priv fn park(p: Probe, label: str) -> Result<WorkExit, moon_lander.hosting.HostError> needs { std.tasks.Tasks } {
+    defer record(p, label)
+    p.entered.count_down()
+    std.tasks.sleep(std.time.seconds(5)) catch {
+        std.tasks.Cancelled {} => return .Ok(.Done),
+    }
+    .Err(.Application("work did not stop"))
+}
+
+priv fn slow_release() needs { std.tasks.Tasks } {
+    std.tasks.sleep(std.time.millis(30)) catch { std.tasks.Cancelled {} => return }
+}
+
+priv shareable service Trace {
+    fn note(label: str)
+    fn events() -> str
+    fn entered() -> bool
+    fn block_command() -> Result<WorkExit, moon_lander.hosting.HostError>
+}
+
+priv fn setup_probe(count: u64) -> Probe { Probe { entered: std.sync.Latch.new(count), events: std.sync.Mutex.new("") } }
+priv fn dispose_probe(move p: Probe) { let _ = finish(move p) }
+
+@derive(Copy, Eq)
+priv enum Behavior { Wait, Slow, Request }
+
+priv layer Waiting(count: u64, mode: Behavior): Worker, Trace needs { std.tasks.Tasks } {
+    let p: Probe = setup_probe(count)
+    defer dispose_probe(move p)
+    fn note(label: str) { record(p, label) }
+    fn events() -> str { p.events.with { text => text.clone() } }
+    fn entered() -> bool { p.entered.wait_timeout(std.time.seconds(2)) }
+    fn block_command() -> Result<WorkExit, moon_lander.hosting.HostError> { park(p, "command") }
+    fn run(index: u64) -> Result<WorkExit, moon_lander.hosting.HostError> {
+        if index == 1 || mode == .Request {
+            if !p.entered.wait_timeout(std.time.seconds(2)) { return .Err(.Application("never ready")) }
+            if mode == .Request { return .Ok(.Stop(.Some(9))) }
+            return .Err(.Application("offline"))
+        }
+        defer { if mode == .Slow { slow_release() } }
+        park(p, "worker")
+    }
+}
+
+priv fn observe_end(event: moon_lander.hosting.Event) needs { Trace } {
+    match event {
+        .Started => (),
+        .Stopping => Trace.note("stopping"),
+        .Stopped => Trace.note("stopped"),
+    }
+}
+
+priv fn ready() -> Result<WorkExit, moon_lander.hosting.HostError> needs { Trace } {
+    if !Trace.entered() { return .Err(.Application("not started")) }
+    .Ok(.Done)
+}
+
+@timeout(ms: 8000)
+test "@case.supervision.complete Command completion drains workers before Stopping" {
+    let host = moon_lander.hosting.Host.new<()>()
+    let grace = moon_lander.configuration.TimeLimit.parse("2s")?
+    provide { std.tasks.PoolTasks, Waiting(1, .Wait) } {
+        let out = supervise<(), u64>(host, 1, grace, { => .Ok(0) },
+            { _, event => observe_end(event) }, { _, _, _ => .Ok(()) }, { _ => ready() })?
+        assert out.reason == .Completed && out.code == 0 && out.failures.is_empty()
+        assert Trace.events() == "worker,stopping,stopped"
+    }
+}
+
+priv fn drained(events: str) -> bool {
+    events == "worker,command,stopping,stopped" || events == "command,worker,stopping,stopped"
+}
+
+@timeout(ms: 8000)
+test "@case.supervision.failure A worker failure interrupts the command and its sibling" {
+    let host = moon_lander.hosting.Host.new<()>()
+    host.add("db", (), [.Stop])?
+    let grace = moon_lander.configuration.TimeLimit.parse("2s")?
+    provide { std.tasks.PoolTasks, Waiting(2, .Wait) } {
+        let out = supervise<(), ()>(host, 2, grace, { => .Ok(()) },
+            { _, event => observe_end(event) },
+            { _, _, _ => .Err(.Application("close")) }, { _ => Trace.block_command() })?
+        assert drained(Trace.events())
+        assert out.reason == .Failed && out.code == 1
+        assert out.failures == [
+            moon_lander.hosting.Failure { stage: .Worker(1), error: .Application("offline") },
+            moon_lander.hosting.Failure { stage: .Hook { service: "db", phase: .Stop }, error: .Application("close") },
+        ]
+    }
+}
+
+priv fn cancelled(grace: moon_lander.configuration.TimeLimit) -> bool needs { std.tasks.Tasks, Worker, Trace } {
+    let host = moon_lander.hosting.Host.new<()>()
+    let out = supervise<(), ()>(host, 1, grace, { => .Ok(()) },
+        { _, event => observe_end(event) }, { _, _, _ => .Ok(()) }, { _ => Trace.block_command() }
+    ) catch { InvalidWorkerCount { .. } => return false }
+    out.reason == .Requested && out.code == 0 && out.failures.is_empty()
+}
+
+@timeout(ms: 8000)
+test "@case.supervision.cancel Caller cancellation stops the whole run" {
+    let grace = moon_lander.configuration.TimeLimit.parse("2s")?
+    provide { std.tasks.PoolTasks, Waiting(2, .Wait) } {
+        scope {
+            let job = fork { cancelled(grace) }
+            let entered = Trace.entered()
+            std.tasks.scope_token().cancel()
+            let stopped = job.join_ok()
+            assert entered && stopped
+        }
+        assert drained(Trace.events())
+    }
+}
+
+@timeout(ms: 8000)
+test "@case.supervision.budget One shutdown budget covers worker cleanup and all hooks" {
+    let host = moon_lander.hosting.Host.new<u64>()
+    host.add("first", 1, [.Stop])?
+    host.add("second", 2, [.Stop])?
+    let grace = moon_lander.configuration.TimeLimit.parse("5ms")?
+    provide { std.tasks.PoolTasks, Waiting(1, .Slow) } {
+        let out = supervise<u64, ()>(host, 1, grace, { => .Ok(()) },
+            { _, event => observe_end(event) },
+            { _, id, _ =>
+                if std.tasks.scope_cancelled() { Trace.note("expired $id") }
+                .Ok(())
+            },
+            { _ =>
+                if !Trace.entered() { return .Err(.Application("not started")) }
+                .Ok(.Stop(.Some(7)))
+            })?
+        assert out.reason == .Requested && out.code == 1
+        assert out.failures == [
+            moon_lander.hosting.Failure { stage: .Shutdown, error: .Application("Shutdown exceeded 5ms") },
+        ]
+        assert Trace.events() == "worker,stopping,expired 2,expired 1,stopped"
+    }
+}
+
+priv layer Retire: Worker {
+    fn run(index: u64) -> Result<WorkExit, moon_lander.hosting.HostError> { .Ok(.Done) }
+}
+
+test "supervision rejects invalid counts and leaves failed preparation alone" {
+    let host = moon_lander.hosting.Host.new<()>()
+    let grace = moon_lander.configuration.TimeLimit.parse("1s")?
+    provide { std.tasks.PoolTasks, Retire } {
+        let calls = 0u64
+        for count in [0u64, 65u64] {
+            let rejected = try {
+                let _ = supervise<(), ()>(host, count, grace,
+                    { => calls = calls + 1; .Ok(()) }, { _, _ => () },
+                    { _, _, _ => .Ok(()) }, { _ => .Ok(.Done) })?
+                false
+            } catch { InvalidWorkerCount { value } => value == count }
+            assert rejected
+        }
+        assert calls == 0
+        let out = supervise<(), ()>(host, 1, grace, { => .Err(.Configuration("port")) },
+            { _, _ => calls = calls + 1 }, { _, _, _ => .Ok(()) }, { _ => .Ok(.Done) })?
+        assert calls == 0 && out.code == 2 && out.reason == .StartFailed
+        assert out.failures.len() == 1 && out.failures[0].stage == .Prepare
+    }
+}
+
+priv fn blocked_hook(mut text: str) -> Result<(), moon_lander.hosting.HostError> needs { std.tasks.Tasks } {
+    std.tasks.sleep(std.time.seconds(5)) catch {
+        std.tasks.Cancelled {} => { text.push("cancel"); return .Ok(()) },
+    }
+    .Err(.Application("timer failed to interrupt the hook"))
+}
+
+@timeout(ms: 8000)
+test "supervision expires a blocked Stop hook and attempts the next" {
+    let host = moon_lander.hosting.Host.new<u64>()
+    host.add("first", 1, [.Stop])?
+    host.add("last", 2, [.Stop])?
+    let grace = moon_lander.configuration.TimeLimit.parse("10ms")?
+    provide { std.tasks.PoolTasks, Retire } {
+        let out = supervise<u64, str>(host, 1, grace, { => .Ok("") },
+            { _, _ => () },
+            { run, id, _ =>
+                if id == 2 {
+                    return blocked_hook(mut run.services)
+                }
+                if std.tasks.scope_cancelled() { run.services.push(" finish") }
+                .Ok(())
+            },
+            { text => text.push("work "); .Err(.Configuration("invalid")) })?
+        assert out.services == .Some("work cancel finish")
+        assert out.reason == .Failed && out.code == 2
+        assert out.failures.len() == 2
+        assert out.failures[0].stage == .Command && out.failures[1].stage == .Shutdown
+        assert !std.tasks.scope_cancelled()
+    }
+}
+
+test "supervision skips all work on readiness stop and retains its code" {
+    let host = moon_lander.hosting.Host.new<()>()
+    let grace = moon_lander.configuration.TimeLimit.parse("1s")?
+    provide { std.tasks.PoolTasks, Waiting(1, .Wait) } {
+        let out = supervise<(), ()>(host, 1, grace, { => .Ok(()) },
+            { run, event =>
+                if event == .Started { run.request_stop(.Some(12)) }
+                observe_end(event)
+            },
+            { _, _, _ => .Ok(()) }, { _ => .Err(.Application("ran")) })?
+        assert out.code == 12 && out.reason == .Requested
+        assert Trace.events() == "stopping,stopped"
+    }
+}
+
+@timeout(ms: 8000)
+test "supervision keeps the worker stop code and collects a late command error on reuse" {
+    let host = moon_lander.hosting.Host.new<()>()
+    let grace = moon_lander.configuration.TimeLimit.parse("2s")?
+    for late in [false, true] {
+        provide { std.tasks.PoolTasks, Waiting(1, .Request) } {
+            let out = supervise<(), ()>(host, 1, grace, { => .Ok(()) },
+                { _, event => observe_end(event) }, { _, _, _ => .Ok(()) },
+                { _ =>
+                    let _ = Trace.block_command()
+                    if late { .Err(.Application("drain")) } else { .Ok(.Stop(.Some(4))) }
+                })?
+            assert out.reason == .Requested
+            assert Trace.events() == "command,stopping,stopped"
+            if late {
+                assert out.code == 1 && out.failures.len() == 1 && out.failures[0].stage == .Command
+            } else { assert out.code == 9 && out.failures.is_empty() }
+        }
+    }
+}
