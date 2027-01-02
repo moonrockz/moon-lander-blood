@@ -1,0 +1,67 @@
+namespace moon_lander.logging
+
+@derive(Copy, Eq, Show)
+pub enum Layout { Text, JsonLines }
+
+priv fn label(level: Level) -> str {
+    match level {
+        .Trace => "Trace", .Debug => "Debug", .Information => "Information",
+        .Warning => "Warning", .Error => "Error", .Critical => "Critical",
+    }
+}
+
+priv fn properties(mut writer: std.json.Writer, items: [Property]) {
+    writer.array { w =>
+        for item in items {
+            w.object { entry =>
+                entry.field("name", item.name)
+                entry.field("value", item.value)
+            }
+        }
+    }
+}
+
+priv fn json_line(event: Event) -> str {
+    let writer = std.json.Writer.new()
+    writer.object { w =>
+        w.field("level", label(event.level))
+        w.field("category", event.category)
+        w.field("template", event.template)
+        w.field("message", event.message)
+        w.key("context")
+        properties(mut w, event.context)
+        w.key("properties")
+        properties(mut w, event.properties)
+        if event.diagnostic is .Some(diagnostic) {
+            w.key("diagnostic")
+            w.object { d =>
+                d.field("code", diagnostic.code.text())
+                d.key("locations")
+                d.array { locations =>
+                    for location in diagnostic.locations {
+                        locations.object { field =>
+                            field.field("path", location.path)
+                            field.field("source", location.source)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    writer.finish()
+}
+
+/// Produce one complete UTF-8 record including its final newline.
+pub fn Layout.line(layout: Layout, event: Event) -> str {
+    if layout == .JsonLines { return "${json_line(event)}\n" }
+    let code = if event.diagnostic is .Some(d) { " [${d.code.text()}]" } else { "" }
+    let text = "[${label(event.level)}] ${event.category}$code: ${event.message}"
+    let line = text.replace("\r", "\\r").replace("\n", "\\n")
+    "$line\n"
+}
+
+/// The session calls the supplied layer serially and flushes once at shutdown.
+pub shareable service Writer {
+    fn write(event: Event) -> Result<(), str>
+    fn flush() -> Result<(), str>
+}

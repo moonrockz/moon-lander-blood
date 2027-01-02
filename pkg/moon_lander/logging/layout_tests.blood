@@ -1,0 +1,65 @@
+namespace moon_lander.logging
+
+test "@case.logging.category Resolve the most specific category at a segment boundary" {
+    let settings = moon_lander.configuration.merge("test", [
+        .Toml { source: .Defaults, text: "[logging]\nminimum='Warning'\n[logging.overrides]\n'app.db'='Error'\napp='Debug'" },
+    ])?
+    let filter = Filter.load(settings, "logging")?
+    let delivered: Vec<str> = []
+    for name in ["app.db.read", "app.dbx", "apple"] {
+        filter.logger(name).write(.Information, "read", []) { event => delivered.push(event.category.clone()) }
+    }
+    assert delivered == ["app.dbx"]
+    assert filter.logger("app.db").minimum == .Error
+}
+
+test "bad filter values report the configuration path without the value" {
+    for text in ["[logging]\nminimum=42", "[logging]\nminimum='secret'"] {
+        let snapshot = moon_lander.configuration.merge("test", [.Toml { source: .Defaults, text: text.clone() }])?
+        assert (try Filter.load(snapshot, "logging")) is .Err(InvalidFilter { path: "logging.minimum" })
+        assert Filter.load(snapshot, "other")?.minimum == .Information
+    }
+}
+
+test "@case.logging.json One JSON line retains structured values and embedded newlines" {
+    let logger = Logger { category: "queue" }.with_property("Count", .Str { value: "outer" })
+    let line = ""
+    logger.write(.Warning, "line\n{Count}", [std.json.Value.from_i64(3)]) { event =>
+        line = Layout.JsonLines.line(event)
+    }
+    assert line.ends_with("\n") && line.split("\n").len() == 2
+    let json = std.json.Value.parse(line)?
+    assert json.get("message")?.as_str() == .Some("line\n3")
+    assert json.get("template")?.as_str() == .Some("line\n{Count}")
+    assert json.get("context")?.at(0)?.get("value")?.as_str() == .Some("outer")
+    assert json.get("properties")?.at(0)?.get("value")?.as_i64() == .Some(3)
+}
+
+test "text escapes line endings and structured diagnostics retain their locations" {
+    let logger = Logger { category: "build" }
+    let diagnostic = moon_lander.diagnostics.Diagnostic {
+        code: moon_lander.diagnostics.Code.parse("build.err")?, message: "a\r\nb",
+        locations: [.{ path: "port", source: "env" }],
+    }
+    let lines: Vec<str> = []
+    logger.report(diagnostic) { event =>
+        lines.push(Layout.Text.line(event))
+        lines.push(Layout.JsonLines.line(event))
+    }
+    assert lines[0] == "[Error] build [build.err]: a\\r\\nb\n"
+    let json = std.json.Value.parse(lines[1])?.get("diagnostic")?
+    assert json.get("code")?.as_str() == .Some("build.err")
+    assert json.get("locations")?.at(0)?.get("source")?.as_str() == .Some("env")
+}
+
+test "overrides from the winning layer replace a level and reject malformed category names" {
+    let snapshot = moon_lander.configuration.merge("test", [
+        .Toml { source: .Defaults, text: "[logging.overrides]\napp = 'Trace'" },
+        .Environment([("TEST_LOGGING__OVERRIDES__APP", "critical")]),
+    ])?
+    assert Filter.load(snapshot, "logging")?.logger("app.http").minimum == .Critical
+    let bad = moon_lander.configuration.merge("test", [
+        .Toml { source: .Defaults, text: "[logging.overrides]\n'app..db' = 'Error'" },
+    ])?
+    assert (try Filter.load(bad, "logging")) is .Err(InvalidFilter { path: "logging.overrides.app..db" })
+}

@@ -1,0 +1,53 @@
+namespace moon_lander.logging
+
+pub struct Filter {
+    pub minimum: Level = .Information
+    pub overrides: Vec<(str, Level)> = []
+}
+
+@derive(Eq, Show)
+pub struct InvalidFilter { pub path: str }
+
+priv fn level(value: moon_lander.configuration.Value, path: str) -> Level fails { InvalidFilter } {
+    let .Text(name) = value else { fail InvalidFilter { path: path.clone() } }
+    match std.text.ascii_lower_str(name) {
+        "trace" => .Trace, "debug" => .Debug, "information" => .Information,
+        "warning" => .Warning, "error" => .Error, "critical" => .Critical,
+        _ => fail InvalidFilter { path: path.clone() },
+    }
+}
+
+/// Category names in the overrides table are literal keys, including dots.
+pub fn Filter.load(snapshot: moon_lander.configuration.Snapshot, section: str) -> Filter fails { InvalidFilter } {
+    let filter = Filter {}
+    let .Some(table) = snapshot.value_at(section.split(".")) else { return filter }
+    let .Object(fields) = table else { fail InvalidFilter { path: section.clone() } }
+    for (key, value) in fields {
+        if key == "minimum" {
+            filter.minimum = level(value, "$section.minimum")?
+        } else if key == "overrides" {
+            let .Object(rules) = value else { fail InvalidFilter { path: "$section.overrides" } }
+            for (category, threshold) in rules {
+                let path = "$section.overrides.$category"
+                if category.is_empty() || category.starts_with(".") || category.ends_with(".") || category.contains("..") {
+                    fail InvalidFilter { path }
+                }
+                filter.overrides.push((category.clone(), level(threshold, path)?))
+            }
+        }
+    }
+    filter
+}
+
+/// Resolve the longest matching dot-delimited category once per logger.
+pub fn Filter.logger(filter: Filter, category: str) -> Logger {
+    let minimum = filter.minimum
+    let matched = 0u64
+    for (prefix, threshold) in filter.overrides {
+        if prefix.len() > matched && (category == prefix || category.starts_with("$prefix.")) {
+            matched = prefix.len()
+            minimum = threshold
+        }
+    }
+    Logger { category: category.clone(), minimum }
+}

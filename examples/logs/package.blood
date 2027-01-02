@@ -1,0 +1,11 @@
+Package {
+    name: "logs"
+    version: "0.16.0"
+    entry: "logs.main"
+    caps: [.Scheduler, .Stdio, .Env, .Fs]
+    deps: [
+        Dep { name: "moon_lander" }
+        Dep { name: "moon_lander.tasks", caps: [.Scheduler] }
+        Dep { name: "moon_lander.sinks", caps: [.Fs, .Stdio] }
+    ]
+}

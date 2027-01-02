@@ -24,6 +24,8 @@ COMPLETE = {
     "@case.profiles.": "configuration",
     "@case.diagnostics.": "diagnostics",
     "@case.logging.": "logging",
+    "@case.delivery.": "tasks",
+    "@case.rotation.": "sinks",
 }
 
 
