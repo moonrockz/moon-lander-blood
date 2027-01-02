@@ -1,0 +1,40 @@
+namespace logs
+
+priv fn run(logger: moon_lander.logging.Logger) -> u8
+    needs { std.tasks.Tasks, moon_lander.logging.Writer, std.sys.Stdio } {
+    let host = moon_lander.hosting.Host.new<()>()
+    let session = moon_lander.tasks.with_logging(1, .Wait) { queue =>
+        host.run<(), u64>({ => .Ok(0) }, { state, event =>
+            event.log(logger) { record => queue.submit(record)? } catch {
+                error => {
+                    state.services = state.services + 1
+                    std.sys.Stdio.eprintln("Log admission failed: $error")
+                },
+            }
+        }, { _, _, _ => .Ok(()) }, { _ => .Ok(()) })
+    } catch { error => { std.sys.Stdio.eprintln("Invalid queue: $error"); return 2 } }
+    let report = session.report
+    if report.first_error is .Some(error) { std.sys.Stdio.eprintln("Log write failed: $error") }
+    if report.flush_error is .Some(error) { std.sys.Stdio.eprintln("Log flush failed: $error") }
+    if session.result.code != 0 { return session.result.code }
+    if report.failed > 0 || report.flush_error is .Some || session.result.services != .Some(0) { return 1 }
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let snapshot = moon_lander.configuration.merge("demo", [
+        .Toml { source: .Defaults, text: "[logging]\nminimum='Warning'\n[logging.overrides]\napp='Information'" },
+        .Environment(std.sys.Env.vars()),
+    ]) catch { error => { std.sys.Stdio.eprintln(error.message()); return 2 } }
+    let filter = moon_lander.logging.Filter.load(snapshot, "logging") catch {
+        error => { std.sys.Stdio.eprintln("Invalid level at ${error.path}"); return 2 },
+    }
+    let logger = filter.logger("app.host")
+    if std.sys.Env.var_non_empty("LOG_PATH") is .Some(path) {
+        let file = moon_lander.sinks.File.rolling(path, 256, 2) catch {
+            error => { std.sys.Stdio.eprintln("Invalid log file: $error"); return 2 },
+        }
+        provide { std.tasks.PoolTasks, moon_lander.sinks.FileLog(file, .JsonLines) } { return run(logger) }
+    }
+    provide { std.tasks.PoolTasks, moon_lander.sinks.Console(.Out, .Text) } { run(logger) }
+}

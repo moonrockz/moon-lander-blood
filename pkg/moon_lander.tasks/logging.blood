@@ -1,0 +1,86 @@
+namespace moon_lander.tasks
+
+@derive(Copy, Eq, Show)
+pub enum Overflow { Wait, Reject }
+
+@derive(Copy, Eq, Show)
+pub enum AdmissionError { Full, Cancelled, Closed }
+
+@derive(Copy, Eq, Show)
+pub struct InvalidCapacity {}
+
+pub struct LogQueue {
+    priv inbox: std.sync.Channel<moon_lander.logging.Event>
+    priv overflow: Overflow
+}
+
+pub struct LogReport {
+    pub written: u64 = 0
+    pub failed: u64 = 0
+    pub first_error: Option<str> = .None
+    pub flush_error: Option<str> = .None
+}
+
+/// The caller's result and sink failures are independent.
+pub struct Logged<A> { pub result: A, pub report: LogReport }
+
+/// Copy the event on admission so a producer can keep its original values.
+pub fn LogQueue.submit(queue: LogQueue, event: moon_lander.logging.Event) fails { AdmissionError } {
+    if std.tasks.scope_cancelled() { fail .Cancelled }
+    let sent = match queue.overflow {
+        .Wait => queue.inbox.send(event.clone()),
+        .Reject => queue.inbox.try_send(event.clone()),
+    }
+    match sent {
+        .Ok => (),
+        .Err(.Full { .. }) => fail .Full,
+        .Err(.Closed { .. }) => {
+            if std.tasks.scope_cancelled() { fail .Cancelled }
+            fail .Closed
+        },
+    }
+}
+
+priv fn deliver_log(mut report: LogReport, event: moon_lander.logging.Event)
+    needs { moon_lander.logging.Writer } {
+    match move moon_lander.logging.Writer.write(event) {
+        .Ok => report.written = report.written + 1,
+        .Err(error) => {
+            report.failed = report.failed + 1
+            if report.first_error is .None { report.first_error = .Some(error) }
+        },
+    }
+}
+
+// Cancellation may wake an empty receive just before another producer commits.
+// Close admission first, then drain any event that won that race before flushing.
+priv fn consume_logs(queue: LogQueue, mut report: LogReport) needs { moon_lander.logging.Writer } {
+    defer {
+        queue.inbox.close()
+        while queue.inbox.try_recv() is .Ok(event) { deliver_log(mut report, event) }
+        if moon_lander.logging.Writer.flush() is .Err(error) { report.flush_error = .Some(error.clone()) }
+    }
+    loop {
+        let event = queue.inbox.recv() catch { std.sync.ChannelClosed {} => break }
+        deliver_log(mut report, event)
+    }
+}
+
+/// Wrap the entire host run. The writer outlives the final hook and joins before return.
+pub fn with_logging<A: std.Storable>(
+    capacity: u16, overflow: Overflow, body: (LogQueue) -> A from {},
+) -> Logged<A> needs { std.tasks.Tasks, moon_lander.logging.Writer } fails { InvalidCapacity } {
+    if capacity == 0 { fail InvalidCapacity {} }
+    let queue = LogQueue { inbox: std.sync.Channel.new<moon_lander.logging.Event>(capacity.to_u64()), overflow }
+    defer queue.inbox.release()
+    scope {
+        let writer = fork {
+            let report = LogReport {}
+            consume_logs(queue, mut report)
+            report
+        }
+        let result = body(queue)
+        queue.inbox.close()
+        Logged { result, report: writer.join_ok() }
+    }
+}

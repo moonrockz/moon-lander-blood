@@ -1,0 +1,27 @@
+namespace logs
+
+test "the console includes the final host event" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        assert main() == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "[Information] app.host: Host started\n[Information] app.host: Host stopping\n[Information] app.host: Host stopped\n"
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
+
+test "an invalid threshold prevents host admission" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.Test.set("DEMO_LOGGING__MINIMUM", "bad")
+        assert main() == 2
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert std.sys.Stdio.Capture.stderr_text()? == "Invalid level at logging.minimum\n"
+    }
+}
+
+test "the host reports an unwritable log destination" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("logs")?
+        std.sys.Env.Test.set("LOG_PATH", "logs")
+        assert main() == 1
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("Log write failed")
+    }
+}

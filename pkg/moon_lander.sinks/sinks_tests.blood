@@ -1,0 +1,63 @@
+namespace moon_lander.sinks
+
+test "@case.rotation.size Roll whole records and retain the newest archive" {
+    provide { std.sys.MemFs } {
+        let file = File.rolling("app.log", 6, 1)?
+        file.append("aa\n")?
+        file.append("bb\n")?
+        assert std.sys.Fs.read_text("app.log")? == "aa\nbb\n"
+        assert !std.sys.Fs.exists("app.log.1")?
+        let resumed = File.rolling("app.log", 6, 1)?
+        resumed.append("ccc\n")?
+        assert std.sys.Fs.read_text("app.log.1")? == "aa\nbb\n"
+        resumed.append("ddd\n")?
+        assert std.sys.Fs.read_text("app.log.1")? == "ccc\n"
+        assert std.sys.Fs.read_text("app.log")? == "ddd\n"
+        assert !std.sys.Fs.exists("app.log.2")?
+    }
+}
+
+test "count encoded bytes, keep oversized lines intact and remove the oldest archive" {
+    provide { std.sys.MemFs } {
+        let file = File.rolling("events", 4, 2)?
+        file.append("é\n")?
+        file.append("x\n")?
+        assert std.sys.Fs.read_text("events.1")? == "é\n"
+        file.append("large line\n")?
+        assert std.sys.Fs.read_text("events")? == "large line\n"
+        file.append("z\n")?
+        assert std.sys.Fs.read_text("events.2")? == "x\n"
+        assert std.sys.Fs.read_text("events.1")? == "large line\n"
+        assert std.sys.Fs.read_text("events")? == "z\n"
+        assert !std.sys.Fs.exists("events.3")?
+    }
+}
+
+test "reject invalid settings and report non-file targets" {
+    assert (try File.plain(" ")) is .Err(.EmptyPath)
+    assert (try File.rolling("log", 0, 1)) is .Err(.ZeroLimit)
+    assert (try File.rolling("log", 3, 0)) is .Err(.ZeroRetention)
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("logs")?
+        let dir = File.plain("logs")?
+        assert (try dir.append("line\n")) is .Err
+    }
+}
+
+priv fn emit() -> Result<(), str> needs { moon_lander.logging.Writer } {
+    moon_lander.logging.Writer.write(.{ category: "test", level: .Warning, template: "check", message: "check", context: [] })
+}
+
+test "console and file layers deliver the selected layout" {
+    provide { std.sys.Stdio.Capture, Console(.Err, .Text) } {
+        assert emit() is .Ok
+        assert std.sys.Stdio.Capture.stderr_text()? == "[Warning] test: check\n"
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+    }
+    let file = File.plain("test.jsonl")?
+    provide { std.sys.MemFs, FileLog(file, .JsonLines) } {
+        assert emit() is .Ok
+        let record = std.json.Value.parse(std.sys.Fs.read_text("test.jsonl")?)?
+        assert record.get("level")?.as_str() == .Some("Warning")
+    }
+}

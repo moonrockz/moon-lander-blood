@@ -1,0 +1,158 @@
+namespace moon_lander.tasks
+
+priv fn new_log() -> std.sync.Mutex<Vec<str>> { std.sync.Mutex.new<Vec<str>>([]) }
+
+priv fn entry(text: str) -> moon_lander.logging.Event {
+    .{ category: "worker", level: .Information, template: text.clone(), message: text.clone(), context: [] }
+}
+
+priv shareable service Gate {
+    fn entered() -> bool
+    fn release()
+    fn messages() -> Vec<str>
+}
+
+priv layer Stalled: moon_lander.logging.Writer, Gate {
+    let started: std.sync.Latch = std.sync.Latch.new(1)
+    let resume: std.sync.Latch = std.sync.Latch.new(1)
+    let log: std.sync.Mutex<Vec<str>> = new_log()
+    defer release_log(move log)
+    fn entered() -> bool { started.wait_timeout(std.time.seconds(2)) }
+    fn release() { resume.count_down() }
+    fn messages() -> Vec<str> { log.with { items => items.clone() } }
+    fn write(event: moon_lander.logging.Event) -> Result<(), str> {
+        started.count_down()
+        if !resume.wait_timeout(std.time.seconds(4)) { return .Err("stalled") }
+        log.with { items => items.push(event.message.clone()) }
+        .Ok(())
+    }
+    fn flush() -> Result<(), str> { .Ok(()) }
+}
+
+@timeout(ms: 8000)
+test "@case.delivery.full Reject overflow without displacing accepted events" {
+    provide { std.tasks.PoolTasks, Stalled } {
+        let session = with_logging(1, .Reject) { queue => try {
+            defer Gate.release()
+            queue.submit(entry("first"))?
+            let active = Gate.entered()
+            queue.submit(entry("second"))?
+            let rejected = try queue.submit(entry("third"))
+            active && rejected is .Err(.Full)
+        } }?
+        assert session.result == .Ok(true)
+        assert session.report.written == 2
+        assert Gate.messages() == ["first", "second"]
+    }
+}
+
+@timeout(ms: 8000)
+test "@case.delivery.drain Drain through the last shutdown event before returning" {
+    provide { std.tasks.PoolTasks, MemoryLog } {
+        let host = moon_lander.hosting.Host.new<()>()
+        host.add("log", (), [.Start, .Stop])?
+        let session = with_logging(1, .Wait) { queue =>
+            host.run<(), ()>({ => .Ok(()) }, { _, _ => () }, { _, _, phase =>
+                if phase == .Stop && (try queue.submit(entry("shutdown"))) is .Err { return .Err(.Application("queue")) }
+                .Ok(())
+            }, { _ =>
+                if (try queue.submit(entry("command"))) is .Err { return .Err(.Application("queue")) }
+                .Err(.Application("failed command"))
+            })
+        }?
+        assert session.result.code == 1
+        assert session.result.failures == [moon_lander.hosting.Failure { stage: .Command, error: .Application("failed command") }]
+        assert session.report.written == 2 && LogCapture.flushes() == 1
+        let events = LogCapture.events()
+        assert events[0].message == "command" && events[1].message == "shutdown"
+    }
+}
+
+priv layer Faults: moon_lander.logging.Writer {
+    fn write(event: moon_lander.logging.Event) -> Result<(), str> {
+        if event.message == "first" { .Err("write failed") } else { .Ok(()) }
+    }
+    fn flush() -> Result<(), str> { .Err("flush failed") }
+}
+
+test "@case.delivery.failure Report a failed write and flush independently" {
+    provide { std.tasks.PoolTasks, Faults } {
+        let session = with_logging(1, .Wait) { queue => try {
+            queue.submit(entry("first"))?
+            queue.submit(entry("second"))?
+        } }?
+        assert session.result is .Ok
+        assert session.report.written == 1 && session.report.failed == 1
+        assert session.report.first_error == .Some("write failed")
+        assert session.report.flush_error == .Some("flush failed")
+    }
+}
+
+priv fn release_log(move log: std.sync.Mutex<Vec<str>>) { let _ = log.into_inner() }
+
+test "zero capacity never invokes the body or writer" {
+    provide { std.tasks.PoolTasks, MemoryLog } {
+        let called = false
+        let result = try with_logging(0, .Wait) { _ => called = true }
+        assert result is .Err && !called && LogCapture.flushes() == 0
+    }
+}
+
+@timeout(ms: 8000)
+test "waiting producers deliver every event exactly once to a shared writer" {
+    provide { std.tasks.PoolTasks, MemoryLog } {
+        let session = with_logging(1, .Wait) { queue =>
+            std.tasks.for_n_bounded(64, 4) { i => try queue.submit(entry("event-$i")) }
+        }?
+        for result in session.result { assert result is .Ok }
+        let events = LogCapture.events()
+        assert events.len() == 64 && session.report.written == 64
+        let seen = Map.new<str, bool>()
+        for event in events {
+            assert !seen.contains(event.message)
+            seen.insert(event.message.clone(), true)
+        }
+        for i in 0..64 { assert seen.contains("event-$i") }
+        assert LogCapture.flushes() == 1
+    }
+}
+
+@timeout(ms: 8000)
+test "cancellation stops admission but drains accepted records" {
+    provide { std.tasks.PoolTasks, MemoryLog } {
+        scope {
+            let token = std.tasks.scope_token()
+            let session = with_logging(2, .Wait) { queue => try {
+                queue.submit(entry("before"))?
+                token.cancel()
+                queue.submit(entry("after"))?
+            } }?
+            assert session.result is .Err(.Cancelled)
+            assert LogCapture.events().len() == 1 && LogCapture.flushes() == 1
+            assert session.report.written == 1 && session.report.failed == 0
+        }
+    }
+}
+
+@timeout(ms: 8000)
+test "cancelling a producer waiting for capacity leaves accepted records intact" {
+    provide { std.tasks.PoolTasks, Stalled } {
+        let session = with_logging(1, .Wait) { queue => try {
+            defer Gate.release()
+            queue.submit(entry("first"))?
+            let active = Gate.entered()
+            queue.submit(entry("second"))?
+            let interrupted = scope {
+                let token = std.tasks.scope_token()
+                let timer = fork { let _ = token.wait_timeout(20_000_000); token.cancel() }
+                let pending = try queue.submit(entry("third"))
+                timer.join_ok()
+                pending is .Err(.Cancelled)
+            }
+            active && interrupted
+        } }?
+        assert session.result == .Ok(true)
+        assert session.report.written == 2
+        assert Gate.messages() == ["first", "second"]
+    }
+}

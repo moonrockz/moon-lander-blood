@@ -1,0 +1,6 @@
+Package {
+    name: "moon_lander.sinks"
+    version: "0.16.0"
+    caps: [.Fs, .Stdio]
+    deps: [Dep { name: "moon_lander" }]
+}
