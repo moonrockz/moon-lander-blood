@@ -44,6 +44,18 @@ priv fn quickstart(mut v: web.View<()>) {
     entry(mut v, "moon_lander.mediator", "Move send, Middleware and Rejected here. For example, call moon_lander.mediator.send in place of moon_lander.send.")
 }
 
+priv fn services(mut v: web.View<()>, source: str) {
+    v.h2 { v => v.text("Choose a provider") }
+    v.p { v => v.text("Declare what the consumer needs with a Blood service. Choose a layer with provide at the call site. The test supplies a prefix without giving the package any host capabilities.") }
+    snippet(mut v, "services.blood", source)
+    v.h2 { v => v.text("Choose the owner") }
+    v.p { v => v.text("Wrap Host.run in scoped to own a dependency for one run. Call scoped inside a handler for a fresh dependency per invocation. Failed acquisition skips work and release. Nested scopes release from the inside out. Failure.Both retains the work and release errors.") }
+    v.h2 { v => v.text("Share a ledger across workers") }
+    v.p { v => v.text("The jobs example provides one shareable Ledger backed by a mutex. Each logical worker owns a separate batch for two jobs. Its release posts the subtotal. The application reads the ledger once both workers have joined.") }
+    snippet(mut v, "Shell", "BLOOD_THREADS=4 blood_local run jobs.main")
+    v.link("${repo()}/blob/main/examples/jobs/main.blood") { v => v.text("Read the jobs example →") }
+}
+
 priv fn hosting(mut v: web.View<()>, source: str) {
     v.h2 { v => v.text("Share state with a command") }
     v.p { v => v.text("The factory initializes a counter. Its Start hook adds one and the command doubles the result. Each call to run creates fresh state.") }
@@ -143,6 +155,9 @@ priv fn tasks(mut v: web.View<()>, source: str, timed: str) {
     v.p { v => v.text("From the repository root, run the example below. The report, audit and metrics subscribers can finish in any order. The host waits for them all.") }
     snippet(mut v, "Shell", "blood_local run builds.main")
     snippet(mut v, "main.blood", source)
+    v.h2 { v => v.text("Own a dependency per worker") }
+    v.p { v => v.text("Use run_workers for a fixed group of 1 to 64 workers. Each gets a private dependency and returns its outcome at its original index. Workers that observe cancellation before acquisition report Skipped. Active work must cooperate with cancellation.") }
+    v.link(guide_url(.Services)) { v => v.text("Choose a service lifetime →") }
     v.h2 { v => v.text("Inject a service with Blood layers") }
     v.p { v => v.text("The host needs Audit and the application supplies Audit.Console. The tests supply Audit.Offline to fail the second delivery. Only shareable services can cross into the workers. The publisher handles the aggregate after all workers join.") }
     v.link("${repo()}/blob/main/examples/builds/main_tests.blood") { v => v.text("Read the failure test →") }
@@ -168,9 +183,10 @@ priv fn logging(mut v: web.View<()>, source: str) {
 }
 
 priv fn coverage(mut v: web.View<()>) {
-    v.h2 { v => v.text("64 of 64 suite cases") }
+    v.h2 { v => v.text("69 of 69 suite cases") }
     v.p { v => v.text("The suite defines the portable contracts. The Blood check matches each supported case ID and scenario name to a passing native test at the locked suite revision.") }
     entry(mut v, "moon_lander.hosting", "All eight @case.host.* scenarios cover registration, lifecycle order, preparation, reuse, late listeners, stop requests, partial startup and failures.")
+    entry(mut v, "moon_lander.services", "Four @case.services.* cases cover run and operation scopes, partial acquisition, cleanup failures and provider substitution. The tasks package exercises @case.services.workers with a shared counter.")
     entry(mut v, "moon_lander.configuration", "Nine @case.config.* cases cover resolution, six @case.layers.* cases cover ordered inputs and table access, nine @case.binding.* cases cover typed decoding and validation, five @case.time-limits.* cases cover durations and six @case.profiles.* cases cover profile selection.")
     entry(mut v, "moon_lander.mediator", "Request dispatch covers @case.j2.reply, @case.j2.reject and @case.j2.nested. Ordered publication and recovery cover @case.j2.publish and @case.j2.immediate.")
     entry(mut v, "moon_lander.diagnostics", "@case.diagnostics.namespace and @case.diagnostics.invalid check code boundaries and rejection.")
@@ -188,7 +204,7 @@ priv fn coverage(mut v: web.View<()>) {
 
 priv fn guide(mut v: web.View<()>, page: Page, example: str, timed: str) {
     let label = match page {
-        .Hosting | .Configuration | .Mediator | .Diagnostics | .Logging | .Tasks | .Actors | .Eventing => module_name(page),
+        .Hosting | .Services | .Configuration | .Mediator | .Diagnostics | .Logging | .Tasks | .Actors | .Eventing => module_name(page),
         .Coverage => "Suite conformance", _ => "Getting started",
     }
     v.el("article", class: "wrap") { v =>
@@ -200,6 +216,7 @@ priv fn guide(mut v: web.View<()>, page: Page, example: str, timed: str) {
         }
         match page {
             .Quickstart => quickstart(mut v), .Hosting => hosting(mut v, example),
+            .Services => services(mut v, example),
             .Configuration => configuration(mut v, example),
             .Diagnostics => diagnostics(mut v, example), .Logging => logging(mut v, example),
             .Eventing => eventing(mut v, example),

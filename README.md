@@ -1,9 +1,9 @@
 # Moon-Lander for Blood
 
-`moon_lander` 0.11.0 provides an application host, typed configuration,
+`moon_lander` 0.12.0 provides an application host, scoped dependencies, typed configuration,
 request dispatch, notification publication, checkpointed event processing,
 diagnostics and structured logging.
-Optional packages add deadlines, concurrent delivery and local actors.
+Optional packages add deadlines, concurrent delivery, worker scopes and local actors.
 The [Moon-Lander Suite](https://github.com/moonrockz/moon-lander-suite)
 owns the hosting model in `kb/hosting.md`, the portable requirements in
 `kb/contracts.md` and the scenarios in `conformance/kit/`.
@@ -21,21 +21,22 @@ to run the site locally.
 
 ## Find a capability
 
-Install the core package at `pkg/moon_lander` for hosting, configuration,
+Install the core package at `pkg/moon_lander` for hosting, service lifetimes, configuration,
 requests, ordered publication, eventing, diagnostics and logging. Add the optional
-`pkg/moon_lander.tasks` package for deadlines, cancellation and concurrent publication.
+`pkg/moon_lander.tasks` package for deadlines, cancellation, concurrent publication and worker scopes.
 Use `pkg/moon_lander.actors` for local workers, schedules and bounded gather.
 Each optional package depends directly on the core.
 
 | Namespace | Start here | Example |
 | --- | --- | --- |
 | [`moon_lander.hosting`](pkg/moon_lander/hosting) | `Host.new`, `Host.add`, `Host.run` | [Prepare and share state](examples/quickstart/hosting.blood) |
+| [`moon_lander.services`](pkg/moon_lander/services) | `scoped`, `Failure` | [Supply a test provider](examples/quickstart/services.blood) |
 | [`moon_lander.configuration`](pkg/moon_lander/configuration) | `load`, `resolve`, `merge`, `Snapshot.keys`, `Snapshot.bind` | [Bind server settings](examples/quickstart/configuration.blood) or [inspect an extension table](examples/layers/main.blood) |
 | [`moon_lander.mediator`](pkg/moon_lander/mediator) | `send`, `Middleware`, `Topic.publish` | [Send a request or publish a notification](examples/quickstart/mediator.blood) |
 | [`moon_lander.diagnostics`](pkg/moon_lander/diagnostics) | `Code.parse`, `from_config`, `from_binding` | [Match a configuration failure](examples/quickstart/diagnostics.blood) |
 | [`moon_lander.logging`](pkg/moon_lander/logging) | `Logger.write`, `Logger.report`, `Event.all_properties` | [Capture a build event](examples/quickstart/logging.blood) |
 | [`moon_lander.eventing`](pkg/moon_lander/eventing) | `Reactor.new`, `Reactor.drive`, `Backoff.delay_ms` | [Fulfill an order](examples/quickstart/eventing.blood) or [replay payments](examples/receipts/main.blood) |
-| [`moon_lander.tasks`](pkg/moon_lander.tasks) | `send`, `publish`, `publish_concurrent` | [Limit one subscriber](examples/builds/deadlines/main.blood) or [notify all concurrently](examples/builds/main.blood) |
+| [`moon_lander.tasks`](pkg/moon_lander.tasks) | `run_workers`, `send`, `publish`, `publish_concurrent` | [Share a ledger](examples/jobs/main.blood), [limit one subscriber](examples/builds/deadlines/main.blood) or [notify all concurrently](examples/builds/main.blood) |
 | [`moon_lander.actors`](pkg/moon_lander.actors) | `System.run`, `Pool.next`, `Schedule.exponential`, `gather` | [Route jobs to two workers](examples/workers/main.blood) |
 
 Use `blood map 'moon_lander.*' --sig` from the workspace to browse the API.
@@ -84,6 +85,43 @@ blood_local check
 blood_local test
 blood_local lint
 ```
+
+### Give each worker a private batch and share one ledger
+
+The [jobs app](examples/jobs/main.blood) uses Blood’s native dependency
+injection. The consumer declares `needs { std.tasks.Tasks, Ledger }`. The
+entry point supplies `std.tasks.PoolTasks` and `Ledger.Live` with `provide`.
+The [tests](examples/jobs/main_tests.blood) supply a substitute layer to
+the same consumer and verify that host shutdown sees the completed ledger.
+
+```sh
+BLOOD_THREADS=1 blood_local run jobs.main
+BLOOD_THREADS=4 blood_local run jobs.main
+```
+
+Both runs post 6 units. Worker 0 adds 1 twice and worker 1 adds 2 twice.
+Each worker releases its linear batch by posting its subtotal to a shared,
+mutex-protected ledger. The scheduler width controls available parallelism.
+Worker identity follows the task even if it changes threads.
+
+| Dependency owner | Where to acquire | When to release |
+| --- | --- | --- |
+| Application | Provide a layer around one run or wrap `Host.run` in `moon_lander.services.scoped` | After the run and all its workers finish |
+| Operation | Call `scoped` in the handler | When the invocation returns |
+| Worker | Pass acquire, body and release to `moon_lander.tasks.run_workers` | When that worker finishes its batch |
+
+`scoped` passes an exclusive borrow to the body and moves the dependency
+into release. An acquisition error skips both. Nest scopes to release
+dependents first. `Failure` identifies `Acquire`, `Body`, `Release` or
+`Both` when work and release fail together. The core
+[provider example](examples/quickstart/services.blood) needs no host grants.
+
+For worker scopes add the [tasks package](#bound-a-request-or-an-ordered-publication)
+with the Scheduler grant. Choose 1 through 64 workers. Each result retains
+its zero-based input position. A worker that sees cancellation before
+acquisition returns `Skipped`. Admitted workers return `Finished(result)`
+and must cooperate with cancellation. A failed worker leaves its siblings
+running. All workers join before the call returns.
 
 ### Resolve a greeting during host preparation
 
@@ -415,7 +453,8 @@ a [suite checkout at the pinned revision](docs/coverage.md).
 ```sh
 blood_local check
 blood_local lint
-blood_local test --engine native
+BLOOD_THREADS=1 blood_local test --engine native
+BLOOD_THREADS=4 blood_local test --engine native
 blood_local test --release
 python3 conformance/check.py ../moon-lander-suite
 blood_local build impact.main --release -o /tmp/impact
@@ -438,7 +477,7 @@ cd "$consumer"
 cat > package.blood <<'BLOOD'
 Package {
     name: "shipping"
-    version: "0.11.0"
+    version: "0.12.0"
     toolchain: "0.0.30"
     caps: []
 }

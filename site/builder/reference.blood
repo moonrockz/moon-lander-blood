@@ -9,7 +9,7 @@ priv fn reference_index(mut v: web.View<()>, modules: [Module]) {
     v.div(class: "wrap reference") { v =>
         v.div(class: "reference-intro") { v =>
             v.div { v =>
-                v.cls_text("p", "eyebrow", "moon_lander  /  v0.11.0")
+                v.cls_text("p", "eyebrow", "moon_lander  /  v0.12.0")
                 v.h1 { v => v.text("API reference") }
                 v.p { v => v.text(description(.Reference)) }
             }

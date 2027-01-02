@@ -157,8 +157,8 @@ h2, h3 { font-weight: 650; letter-spacing: -.04em; font-size: 2rem; line-height:
 @media (min-width: 951px) {
   .cards { grid-template-columns: repeat(6, minmax(0, 1fr)) }
   .card { grid-column: span 2 }
-  .card:nth-child(n+7) { grid-column: span 3 }
 }
+.card:nth-child(9), .namespace:nth-child(9) { --highlight: var(--violet) }
 .card:nth-child(8), .namespace:nth-child(8) { --highlight: var(--teal) }
 .card:nth-child(7), .namespace:nth-child(7) { --highlight: var(--pink) }
 .card:nth-child(6), .namespace:nth-child(6) { --highlight: var(--blue) }
