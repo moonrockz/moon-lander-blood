@@ -17,7 +17,7 @@ deny contains "account is disabled" if {
     input.disabled
 }
 
-deny contains sprintf("command '%s' is not permitted", [input.command]) if {
+deny contains sprintf("command %q is not permitted", [input.command]) if {
     not input.disabled
     not allow
 }
@@ -45,9 +45,9 @@ test "gate allows authorized command and denies unauthorized or disabled request
 
     let denied = gate.check(GateInput { command: "compare", roles: ["viewer"] })?
     assert !denied.allowed
-    assert denied.reasons == ["command 'compare' is not permitted"]
+    assert denied.reasons == ["command \"compare\" is not permitted"]
     assert denied.rejection("fallback") == .Some(moon_lander.mediator.Rejected {
-        reason: "command 'compare' is not permitted",
+        reason: "command \"compare\" is not permitted",
     })
 
     let disabled = gate.check(GateInput { command: "show", roles: ["operator"], disabled: true })?
@@ -114,7 +114,7 @@ test "enforce integrates with mediator Middleware and fails closed on denial or 
         "ran ${req.command}"
     }
     assert denied == .Err(moon_lander.mediator.Rejected {
-        reason: "command 'compare' is not permitted",
+        reason: "command \"compare\" is not permitted",
     })
     assert calls == 1
 
@@ -155,7 +155,7 @@ test "authorize distinguishes policy denial from evaluation errors and runs medi
         "exec:$cmd"
     } catch {
         moon_lander.mediator.Rejected { reason } => {
-            assert reason == "command 'compare' is not permitted"
+            assert reason == "command \"compare\" is not permitted"
             saw_rejection = true
             ""
         },
