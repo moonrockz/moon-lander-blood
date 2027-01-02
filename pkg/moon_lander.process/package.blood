@@ -1,6 +1,6 @@
 Package {
     name: "moon_lander.process"
-    version: "0.17.0"
+    version: "0.18.0"
     caps: [.Scheduler, .Process]
     deps: [
         Dep { name: "moon_lander" }

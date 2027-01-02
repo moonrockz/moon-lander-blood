@@ -1,0 +1,105 @@
+namespace moon_lander.tasks
+
+priv fn payments() -> moon_lander.eventing.Projection { .{ stream: "payments", consumer: "ledger" } }
+
+priv shareable service Tracker {
+    fn idle() -> bool
+    fn processed() -> bool
+    fn joined() -> bool
+}
+
+priv layer Projector(poll: moon_lander.configuration.TimeLimit, retry: bool): Worker, Tracker
+    needs { std.tasks.Tasks, moon_lander.eventing.JournalStore } {
+    let at_tail: std.sync.Latch = std.sync.Latch.new(1)
+    let delivered: std.sync.Latch = std.sync.Latch.new(1)
+    let exited: std.sync.Latch = std.sync.Latch.new(1)
+    fn idle() -> bool { at_tail.wait_timeout(std.time.seconds(3)) }
+    fn processed() -> bool { delivered.wait_timeout(std.time.seconds(3)) }
+    fn joined() -> bool { exited.wait_timeout(std.time.millis(1)) }
+    fn run(_index: u64) -> Result<WorkExit, moon_lander.hosting.HostError> {
+        defer exited.count_down()
+        let policy = moon_lander.eventing.Recovery {}
+        if retry {
+            let delay = moon_lander.configuration.TimeLimit.parse("30s") catch { _ => return .Err(.Application("time")) }
+            let schedule = moon_lander.eventing.Backoff.new(delay, delay, 1) catch { _ => return .Err(.Application("schedule")) }
+            policy.retries = .Some(.{ limit: 1, schedule })
+        }
+        let ready = false
+        follow<u64, u64>(payments(), 0, policy, poll,
+            { sum, event => if retry { return .Retry("busy") }; .Apply(sum + event.payload) },
+            { event =>
+                if !ready && event.activity == .Tail { ready = true; at_tail.count_down() }
+                if event.activity == .Committed || event.activity is .Delay { delivered.count_down() }
+            }) catch { _ => return .Err(.Application("projection")) }
+        .Ok(.Done)
+    }
+}
+
+priv fn process_payment(retry: bool) needs { std.r#test.Asserts, std.tasks.Tasks, moon_lander.eventing.JournalStore, Worker, Tracker }
+    fails { moon_lander.configuration.TimeLimitError, InvalidWorkerCount, moon_lander.eventing.JournalError } {
+    let host = moon_lander.hosting.Host.new<()>()
+    let grace = moon_lander.configuration.TimeLimit.parse("2s")?
+    let outcome = supervise<(), u64>(host, 1, grace,
+        { => .Ok(99) },
+        { run, signal =>
+            if signal == .Stopping && Tracker.joined() {
+                if (try payments().snapshot(0u64)) is .Ok(progress) { run.services = progress.position }
+            }
+        },
+        { _, _, _ => .Ok(()) },
+        { _ =>
+            if !Tracker.idle() { return .Err(.Application("no tail")) }
+            if (try moon_lander.eventing.append("payments", "a", 250u64)) is .Err { return .Err(.Application("append")) }
+            if !Tracker.processed() { return .Err(.Application("no delivery")) }
+            .Ok(.Done)
+        })?
+    assert outcome.code == 0 && outcome.failures.is_empty()
+    let progress = payments().snapshot(0u64)?
+    if retry {
+        assert outcome.services == .Some(0) && progress.lag == 1 && progress.dead.is_empty()
+    } else {
+        assert outcome.services == .Some(1) && progress.value == 250 && progress.lag == 0
+    }
+}
+
+@timeout(ms: 8000)
+test "@case.background.stop A supervised consumer processes new work and joins on shutdown" {
+    let poll = moon_lander.configuration.TimeLimit.parse("2ms")?
+    provide { std.tasks.PoolTasks, moon_lander.eventing.MemoryStore, Projector(poll, false) } {
+        process_payment(false)?
+    }
+}
+
+@timeout(ms: 8000)
+test "shutdown interrupts a 30 second retry without advancing" {
+    let poll = moon_lander.configuration.TimeLimit.parse("2ms")?
+    provide { std.tasks.PoolTasks, moon_lander.eventing.MemoryStore, Projector(poll, true) } {
+        process_payment(true)?
+    }
+}
+
+priv fn race(ready: std.sync.Latch) -> moon_lander.eventing.Step
+    needs { moon_lander.eventing.JournalStore } fails { moon_lander.eventing.JournalError } {
+    payments().step<u64, u64>(0, .{}, { state, item =>
+        ready.count_down()
+        if !ready.wait_timeout(std.time.seconds(3)) { return .Reject("timeout") }
+        .Apply(state + item.payload)
+    }, { _ => false }, { => false }, { _ => () })?
+}
+
+@timeout(ms: 8000)
+test "two simultaneous deliveries can publish only one result" {
+    provide { std.tasks.PoolTasks, moon_lander.eventing.MemoryStore } {
+        let _ = moon_lander.eventing.append("payments", "a", 250u64)?
+        let ready = std.sync.Latch.new(2)
+        scope {
+            let job = fork { try race(ready) }
+            let second = try race(ready)
+            let first = job.join_ok()
+            assert (first is .Ok(.Applied) && second is .Err(.Storage(.Conflict))) ||
+                (second is .Ok(.Applied) && first is .Err(.Storage(.Conflict)))
+        }
+        let final = payments().snapshot(0u64)?
+        assert final.position == 1 && final.value == 250
+    }
+}

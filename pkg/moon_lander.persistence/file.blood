@@ -1,0 +1,23 @@
+namespace moon_lander.persistence
+
+priv fn load_image(path: str) -> Option<str> needs { std.sys.Fs } fails { moon_lander.eventing.StoreError } {
+    let bytes = std.sys.Fs.read(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .None,
+        _ => fail .Unavailable,
+    }
+    let text = std.text.from_utf8(bytes) catch { _ => fail .Corrupt }
+    .Some(text)
+}
+
+/// Use a stable path in a trusted directory. Cooperating writers lock a sibling
+/// sentinel across comparison and synced replacement, never across delivery.
+pub layer FileStore(path: str): moon_lander.eventing.JournalStore needs { std.sys.Fs } {
+    fn load() -> Option<str> fails { moon_lander.eventing.StoreError } { load_image(path)? }
+    fn replace(expected: Option<str>, next: str) fails { moon_lander.eventing.StoreError } {
+        let attempt = std.sys.Fs.try_lock_path(path) catch { _ => fail .Unavailable }
+        let .Some(lock) = move attempt else { fail .Conflict }
+        defer lock.release()
+        if load_image(path)? != expected { fail .Conflict }
+        std.sys.write_text(path, next) catch { _ => fail .Unavailable }
+    }
+}

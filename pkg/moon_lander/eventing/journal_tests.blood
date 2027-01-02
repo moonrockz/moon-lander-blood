@@ -1,0 +1,197 @@
+namespace moon_lander.eventing
+
+priv fn ledger() -> Projection { .{ stream: "payments", consumer: "ledger" } }
+
+priv fn apply_one(p: Projection) -> Step needs { JournalStore } fails { JournalError } {
+    p.step<u64, u64>(0, .{}, { sum, event => .Apply(sum + event.payload) },
+        { _ => false }, { => false }, { _ => () })?
+}
+
+priv fn recovery(limit: u32, action: OnFailure) -> Recovery fails { PolicyError, moon_lander.configuration.TimeLimitError } {
+    let initial = moon_lander.configuration.TimeLimit.parse("2ms")?
+    let cap = moon_lander.configuration.TimeLimit.parse("3ms")?
+    .{ retries: .Some(.{ limit, schedule: Backoff.new(initial, cap, 2)? }), on_failure: action }
+}
+
+test "@case.journal.append Append once and read in stream order" {
+    provide { MemoryStore } {
+        assert append("payments", "a", 250u64)? == 1
+        assert append("payments", "b", 500u64)? == 2
+        assert append("payments", "a", 250u64)? == 1
+        assert (try append("payments", "a", 251u64)) is .Err(.DuplicateId)
+        assert (try append("payments", "a", 250u64, .Some("other"))) is .Err(.DuplicateId)
+        let .Some(b) = read_after<u64>("payments", 1)? else { assert false; return }
+        assert b.id == "b" && b.position == 2 && b.payload == 500
+        assert read_after<u64>("payments", 2)? is .None
+    }
+}
+
+test "@case.journal.independent Separate progress by stream and consumer" {
+    provide { MemoryStore } {
+        let _ = append("payments", "a", 250u64)?
+        let _ = append("refunds", "a", 500u64)?
+        assert apply_one(ledger())? == .Applied
+        let first = ledger().snapshot(0u64)?
+        assert first.position == 1 && first.value == 250 && first.lag == 0
+        let other = Projection { stream: "payments", consumer: "audit" }
+        let refunds = Projection { stream: "refunds", consumer: "ledger" }
+        for projection in [other, refunds] {
+            let progress = projection.snapshot(0u64)?
+            assert progress.position == 0 && progress.lag == 1 && progress.value == 0
+        }
+        assert apply_one(ledger())? == .Idle
+    }
+}
+
+test "@case.journal.retry Bound transient retries and report lag" {
+    provide { MemoryStore } {
+        let _ = append("payments", "a", 250u64, .Some("order"))?
+        let _ = append("payments", "b", 500u64)?
+        let ids: Vec<str> = []
+        let delays: Vec<u64> = []
+        let events: Vec<Observation> = []
+        let outcome = ledger().step<u64, u64>(0, recovery(2, .Stop)?,
+            { sum, item =>
+                if item.correlation == .Some("order") { ids.push(item.id.clone()) }
+                if ids.len() < 3 { return .Retry("busy") }
+                .Apply(sum + item.payload)
+            },
+            { ms => delays.push(ms); true }, { => false }, { event => events.push(event.clone()) })?
+        assert outcome == .Applied && ids == ["a", "a", "a"] && delays == [2, 3]
+        assert events.len() == 6 && events[1].activity == .Delay(2) && events[3].activity == .Delay(3)
+        assert events[5] == Observation { stream: "payments", consumer: "ledger", position: 1, attempt: 3, lag: 1, activity: .Committed }
+        let state = ledger().snapshot(0u64)?
+        assert state.position == 1 && state.lag == 1 && state.value == 250
+    }
+}
+
+test "@case.journal.cancel Cancellation interrupts a retry wait" {
+    provide { MemoryStore } {
+        let _ = append("payments", "a", 250u64)?
+        let calls = 0u64
+        let policy = recovery(1, .DeadLetter)?
+        let result = try ledger().step<u64, u64>(0, policy,
+            { _, _ => calls = calls + 1; .Retry("busy") },
+            { _ => false }, { => false }, { _ => () })
+        assert result is .Err(.Cancelled) && calls == 1
+        let state = ledger().snapshot(0u64)?
+        assert state.position == 0 && state.dead.is_empty()
+    }
+}
+
+test "@case.journal.stop Stop on a permanent rejection by default" {
+    provide { MemoryStore } {
+        let _ = append("payments", "a", 250u64)?
+        let delays = 0u64
+        let result = try ledger().step<u64, u64>(0, .{}, { _, _ => .Reject("bad") },
+            { _ => delays = delays + 1; true }, { => false }, { _ => () })
+        assert result is .Err(.Stopped { position: 1, attempts: 1, reason: "bad" })
+        assert delays == 0 && ledger().snapshot(0u64)?.lag == 1
+    }
+}
+
+test "@case.journal.dead Save a dead letter and continue after exhaustion" {
+    provide { MemoryStore } {
+        let _ = append("payments", "a", 250u64)?
+        let _ = append("payments", "b", 500u64)?
+        let outcome = ledger().step<u64, u64>(0, recovery(1, .DeadLetter)?,
+            { _, _ => .Retry("offline") }, { _ => true }, { => false }, { _ => () })?
+        assert outcome == .Quarantined
+        assert apply_one(ledger())? == .Applied
+        let state = ledger().snapshot(0u64)?
+        assert state.dead == [DeadLetter { id: "a", position: 1, attempts: 2, reason: "offline" }]
+        assert state.value == 500 && state.position == 2
+    }
+}
+
+test "@case.journal.conflict Stale delivery cannot replace a committed result" {
+    provide { MemoryStore } {
+        let _ = append("payments", "a", 250u64)?
+        let stale = try ledger().step<u64, u64>(0, .{}, { _, _ =>
+            if (try apply_one(ledger())) is .Err { return .Reject("inner") }
+            .Apply(999)
+        }, { _ => false }, { => false }, { _ => () })
+        assert stale is .Err(.Storage(.Conflict))
+        assert ledger().snapshot(0u64)?.value == 250
+    }
+}
+
+test "an append during delivery survives the commit and contributes to lag" {
+    provide { MemoryStore } {
+        let _ = append("payments", "a", 250u64)?
+        let lag = 0u64
+        let outcome = ledger().step<u64, u64>(0, .{}, { sum, event =>
+            if (try append("payments", "b", 500u64)) is .Err { return .Reject("append") }
+            .Apply(sum + event.payload)
+        }, { _ => false }, { => false }, { event => if event.activity == .Committed { lag = event.lag } })?
+        assert outcome == .Applied && lag == 1
+        assert apply_one(ledger())? == .Applied
+        assert ledger().snapshot(0u64)?.value == 750
+    }
+}
+
+test "invalid journal names and incompatible codecs never advance" {
+    provide { MemoryStore } {
+        assert (try append(" ", "a", 1u64)) is .Err(.InvalidName)
+        assert (try append("payments", "", 1u64)) is .Err(.InvalidName)
+        assert (try read_after<u64>("", 0)) is .Err(.InvalidName)
+        let bad = Projection { stream: "payments", consumer: " " }
+        assert (try apply_one(bad)) is .Err(.InvalidName)
+        assert JournalStore.load()? is .None
+        let _ = append("payments", "a", 250u64)?
+        assert (try read_after<bool>("payments", 0)) is .Err(.Payload)
+        assert apply_one(ledger())? == .Applied
+        assert (try ledger().snapshot(false)) is .Err(.State)
+        let _ = append("payments", "b", "wrong")?
+        assert (try apply_one(ledger())) is .Err(.Payload)
+        assert ledger().snapshot(0u64)?.position == 1
+    }
+}
+
+test "permanent failure consumes no retries and dead lettering preserves prior state" {
+    provide { MemoryStore } {
+        let _ = append("payments", "a", 250u64)?
+        let _ = append("payments", "b", 500u64)?
+        assert apply_one(ledger())? == .Applied
+        let result = ledger().step<u64, u64>(0, recovery(3, .DeadLetter)?,
+            { _, _ => .Reject("invalid") }, { _ => false }, { => false }, { _ => () })?
+        let state = ledger().snapshot(0u64)?
+        assert result == .Quarantined && state.position == 2 && state.value == 250
+        assert state.dead == [DeadLetter { id: "b", position: 2, attempts: 1, reason: "invalid" }]
+        assert read_after<u64>("payments", 1)? is .Some(Record { id: "b", payload: 500, .. })
+    }
+}
+
+test "cancellation before delivery never invokes the handler" {
+    provide { MemoryStore } {
+        let _ = append("payments", "a", 250u64)?
+        let calls = 0u64
+        let result = try ledger().step<u64, u64>(0, .{},
+            { _, _ => calls = calls + 1; .Apply(99) }, { _ => true }, { => true }, { _ => () })
+        assert result is .Err(.Cancelled) && calls == 0 && ledger().snapshot(0u64)?.position == 0
+    }
+}
+
+priv layer ReadOnly(image: Option<str>): JournalStore {
+    fn load() -> Option<str> fails { StoreError } { image.clone() }
+    fn replace(_expected: Option<str>, _next: str) fails { StoreError } { fail .Unavailable }
+}
+
+test "a failed write cannot acknowledge a delivery or a dead letter" {
+    let original = provide { MemoryStore } {
+        let _ = append("payments", "a", 250u64)?
+        JournalStore.load()?
+    }
+    provide { ReadOnly(original) } {
+        for reject in [true, false] {
+            let trace: Vec<Activity> = []
+            let attempt = try ledger().step<u64, u64>(0, .{ on_failure: .DeadLetter },
+                { _, item => if reject { return .Reject("bad") }; .Apply(item.payload) },
+                { _ => false }, { => false }, { event => trace.push(event.activity) })
+            assert attempt is .Err(.Storage(.Unavailable))
+            assert trace == [.Deliver]
+            let state = ledger().snapshot(0u64)?
+            assert state.position == 0 && state.value == 0 && state.dead.is_empty() && state.lag == 1
+        }
+    }
+}

@@ -1,0 +1,58 @@
+namespace moon_lander.persistence
+
+priv fn total() -> moon_lander.eventing.Projection { .{ stream: "payments", consumer: "ledger" } }
+
+priv fn apply() -> moon_lander.eventing.Step needs { moon_lander.eventing.JournalStore }
+    fails { moon_lander.eventing.JournalError } {
+    total().step<u64, u64>(0, .{}, { sum, item => .Apply(sum + item.payload) },
+        { _ => false }, { => false }, { _ => () })?
+}
+
+test "@case.persistence.reopen Resume from the committed state after reopening storage" {
+    provide { std.sys.MemFs } {
+        provide { FileStore("ledger.json") } {
+            let _ = moon_lander.eventing.append("payments", "a", 250u64)?
+            let _ = moon_lander.eventing.append("payments", "b", 500u64)?
+            assert apply()? == .Applied
+            assert total().snapshot(0u64)?.value == 250
+        }
+        provide { FileStore("ledger.json") } {
+            let before = total().snapshot(0u64)?
+            assert before.position == 1 && before.lag == 1
+            assert apply()? == .Applied && apply()? == .Idle
+            let result = total().snapshot(0u64)?
+            assert result.position == 2 && result.value == 750
+        }
+    }
+}
+
+test "@case.persistence.corrupt Reject unreadable progress without resetting it" {
+    provide { std.sys.MemFs, FileStore("ledger.json") } {
+        for text in ["{", "", "{}", r#"{"version":2,"streams":[]}"#] {
+            std.sys.write_text("ledger.json", text)?
+            assert (try moon_lander.eventing.append("payments", "a", 1u64)) is .Err(.Storage(.Corrupt))
+            assert std.sys.Fs.read_text("ledger.json")? == text
+        }
+    }
+}
+
+test "a stale file writer cannot erase committed progress" {
+    provide { std.sys.MemFs, FileStore("journal") } {
+        let _ = moon_lander.eventing.append("payments", "a", 250u64)?
+        let old = moon_lander.eventing.JournalStore.load()?
+        assert apply()? == .Applied
+        assert (try moon_lander.eventing.JournalStore.replace(old, "stale")) is .Err(.Conflict)
+        let state = total().snapshot(0u64)?
+        assert state.value == 250 && state.position == 1
+    }
+}
+
+test "invalid bytes and an impossible checkpoint fail closed" {
+    provide { std.sys.MemFs, FileStore("ledger") } {
+        std.sys.Fs.write("ledger", [255u8])?
+        assert (try apply()) is .Err(.Storage(.Corrupt))
+        assert std.sys.Fs.read("ledger")? == [255u8]
+        std.sys.write_text("ledger", r#"{"version":1,"streams":[{"name":"payments","events":[],"saved":[{"consumer":"ledger","position":1,"state":"250","dead":[]}]}]}"#)?
+        assert (try apply()) is .Err(.Storage(.Corrupt))
+    }
+}

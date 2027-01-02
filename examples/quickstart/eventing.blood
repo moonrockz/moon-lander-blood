@@ -27,3 +27,15 @@ test "a reactor can run without a scheduler or filesystem" {
     assert worker.context.links[0].cause == "order-9"
     assert worker.context.links[0].correlation == .Some("checkout-7")
 }
+
+test "a projection can save its own state without host grants" {
+    provide { moon_lander.eventing.MemoryStore } {
+        let _ = moon_lander.eventing.append("payments", "a", 250u64)?
+        let ledger = moon_lander.eventing.Projection { stream: "payments", consumer: "ledger" }
+        let outcome = ledger.step<u64, u64>(0, .{},
+            { sum, event => .Apply(sum + event.payload) },
+            { _ => false }, { => false }, { _ => () })?
+        let saved = ledger.snapshot(0u64)?
+        assert outcome == .Applied && saved.value == 250 && saved.position == 1
+    }
+}

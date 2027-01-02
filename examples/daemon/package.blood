@@ -1,6 +1,6 @@
 Package {
     name: "daemon"
-    version: "0.17.0"
+    version: "0.18.0"
     entry: "daemon.main"
     caps: [.Env, .Stdio, .Scheduler, .Process]
     deps: [

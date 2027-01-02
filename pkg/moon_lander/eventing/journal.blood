@@ -1,0 +1,149 @@
+namespace moon_lander.eventing
+
+@derive(Copy, Eq, Show)
+pub enum StoreError { Conflict, Unavailable, Corrupt }
+
+/// A store owns one journal. Replace must compare and publish as one operation.
+/// None means the journal has never been created.
+pub shareable service JournalStore {
+    fn load() -> Option<str> fails { StoreError }
+    fn replace(expected: Option<str>, next: str) fails { StoreError }
+}
+
+priv fn release(move cell: std.sync.Mutex<Option<str>>) { let _ = cell.into_inner() }
+
+pub layer MemoryStore: JournalStore {
+    let cell: std.sync.Mutex<Option<str>> = std.sync.Mutex.new<Option<str>>(.None)
+    defer release(move cell)
+    fn load() -> Option<str> fails { StoreError } { cell.with { value => value.clone() } }
+    fn replace(expected: Option<str>, next: str) fails { StoreError } {
+        let committed = cell.with { value =>
+            if value != expected { return false }
+            value = .Some(next.clone())
+            true
+        }
+        if !committed { fail .Conflict }
+    }
+}
+
+@derive(Eq, Show)
+pub enum JournalError {
+    Storage(StoreError), InvalidName, DuplicateId, Payload, State, Cancelled,
+    Stopped { position: u64, attempts: u64, reason: str },
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DeadLetter {
+    pub position: u64
+    pub id: str
+    pub attempts: u64
+    pub reason: str
+}
+
+@derive(std.Json, Eq)
+priv struct Item { priv id: str, priv correlation: Option<str>, priv payload: str }
+
+@derive(std.Json, Eq)
+priv struct Saved {
+    priv consumer: str
+    priv position: u64
+    priv state: str
+    priv dead: Vec<DeadLetter>
+}
+
+@derive(std.Json)
+priv struct Stream { priv name: str, priv events: Vec<Item>, priv saved: Vec<Saved> }
+
+@derive(std.Json)
+priv struct Image { priv version: u64, priv streams: Vec<Stream> }
+
+priv struct Journal { priv original: Option<str>, priv image: Image }
+
+/// Never treat malformed progress or a foreign format as empty storage.
+priv fn valid(image: Image) -> bool {
+    if image.version != 1 { return false }
+    let names = Map.new<str, bool>()
+    for stream in image.streams {
+        if stream.name.trim().is_empty() || names.contains(stream.name) { return false }
+        names.insert(stream.name.clone(), true)
+        let ids = Map.new<str, bool>()
+        for item in stream.events {
+            if item.id.trim().is_empty() || ids.contains(item.id) { return false }
+            if (try std.json.Value.parse(item.payload)) is .Err { return false }
+            ids.insert(item.id.clone(), true)
+        }
+        let consumers = Map.new<str, bool>()
+        for saved in stream.saved {
+            if saved.consumer.trim().is_empty() || consumers.contains(saved.consumer) { return false }
+            consumers.insert(saved.consumer.clone(), true)
+            if saved.position == 0 || saved.position > stream.events.len() { return false }
+            if (try std.json.Value.parse(saved.state)) is .Err { return false }
+            let previous = 0u64
+            for letter in saved.dead {
+                if letter.position <= previous || letter.position > saved.position || letter.attempts == 0 { return false }
+                if stream.events[letter.position - 1].id != letter.id { return false }
+                previous = letter.position
+            }
+        }
+    }
+    true
+}
+
+priv fn open_journal() -> Journal needs { JournalStore } fails { JournalError } {
+    let original = JournalStore.load() catch { err => fail .Storage(err) }
+    if original is .Some(text) {
+        let image = std.json.decode<Image>(text) catch { _ => fail .Storage(.Corrupt) }
+        if !valid(image) || std.json.encode(image) != text { fail .Storage(.Corrupt) }
+        return Journal { original, image }
+    }
+    Journal { original, image: .{ version: 1, streams: [] } }
+}
+
+priv fn commit(journal: Journal) needs { JournalStore } fails { JournalError } {
+    JournalStore.replace(journal.original, std.json.encode(journal.image)) catch { err => fail .Storage(err) }
+}
+
+priv fn stream_index(image: Image, name: str) -> Option<u64> {
+    for i in 0..image.streams.len() {
+        if image.streams[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+/// A repeat with identical encoded payload and correlation keeps its original position.
+pub fn append<T: std.Json>(stream: str, id: str, payload: T, correlation: Option<str> = .None)
+    -> u64 needs { JournalStore } fails { JournalError } {
+    if stream.trim().is_empty() || id.trim().is_empty() { fail .InvalidName }
+    let journal = open_journal()?
+    let item = Item { id: id.clone(), correlation: correlation.clone(), payload: std.json.encode(payload) }
+    let index = stream_index(journal.image, stream) ?? journal.image.streams.len()
+    if index == journal.image.streams.len() {
+        journal.image.streams.push(Stream { name: stream.clone(), events: [], saved: [] })
+    }
+    for i in 0..journal.image.streams[index].events.len() {
+        let old = journal.image.streams[index].events[i]
+        if old.id == id {
+            if old.payload != item.payload || old.correlation != correlation { fail .DuplicateId }
+            return i + 1
+        }
+    }
+    journal.image.streams[index].events.push(move item)
+    commit(journal)?
+    journal.image.streams[index].events.len()
+}
+
+priv fn record_at<T: std.Json>(stream: Stream, after: u64) -> Record<T> fails { JournalError } {
+    let item = stream.events[after]
+    let payload = std.json.decode<T>(item.payload) catch { _ => fail .Payload }
+    Record<T> { position: after + 1, id: item.id.clone(), correlation: item.correlation.clone(), payload }
+}
+
+pub fn read_after<T: std.Json>(stream: str, after: u64)
+    -> Option<Record<T>> needs { JournalStore } fails { JournalError } {
+    if stream.trim().is_empty() { fail .InvalidName }
+    let journal = open_journal()?
+    let .Some(index) = stream_index(journal.image, stream) else { return .None }
+    let source = journal.image.streams[index]
+    if after >= source.events.len() { return .None }
+    .Some(record_at<T>(source, after)?)
+}

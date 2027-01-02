@@ -264,6 +264,23 @@ jobs:
             BLOOD_THREADS="$width" "$RUNNER_TEMP/settings" | grep -Fx 'Port 81 -> 82 (revision 2)'
           done
 
+      - name: Check a standalone recovery consumer after process interruption
+        shell: bash
+        run: |
+          repo="$(git rev-parse --show-toplevel)"
+          rev="$(git rev-parse HEAD)"
+          consumer="$(mktemp -d)"
+          cp examples/recovery/main.blood "$consumer/"
+          cd "$consumer"
+          printf '%s\n' 'Package { name: "recovery", caps: [.Fs, .Env, .Scheduler, .Stdio] }' > package.blood
+          export BLOOD_PKG_ALLOW_LOCAL=1
+          blood pkg add "file://$repo" --rev "$rev" --path pkg/moon_lander
+          blood pkg add "file://$repo" --rev "$rev" --path pkg/moon_lander.tasks --caps Scheduler
+          blood pkg add "file://$repo" --rev "$rev" --path pkg/moon_lander.persistence --caps Fs
+          blood --frozen check
+          blood --frozen build recovery.main --release -o "$RUNNER_TEMP/recovery"
+          python3 "$repo/examples/recovery/check.py" "$RUNNER_TEMP/recovery"
+
       - name: Verify the Blood Web documentation
         working-directory: site
         run: |

@@ -1,0 +1,11 @@
+Package {
+    name: "recovery"
+    version: "0.18.0"
+    entry: "recovery.main"
+    caps: [.Fs, .Stdio, .Env, .Scheduler]
+    deps: [
+        Dep { name: "moon_lander" }
+        Dep { name: "moon_lander.persistence", caps: [.Fs] }
+        Dep { name: "moon_lander.tasks", caps: [.Scheduler] }
+    ]
+}

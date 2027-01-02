@@ -1,0 +1,70 @@
+namespace recovery
+
+@derive(Copy, std.Json)
+priv struct Payment { priv cents: u64 }
+
+@derive(Copy, std.Json)
+priv struct Ledger { priv receipts: u64 = 0, priv cents: u64 = 0 }
+
+priv fn ledger() -> moon_lander.eventing.Projection {
+    .{ stream: "payments", consumer: "receipts" }
+}
+
+priv shareable service Progress { fn caught_up() -> bool }
+
+priv layer Receiver(pause: bool, poll: moon_lander.configuration.TimeLimit): moon_lander.tasks.Worker, Progress
+    needs { std.tasks.Tasks, std.sys.Stdio, moon_lander.eventing.JournalStore } {
+    let done: std.sync.Latch = std.sync.Latch.new(1)
+    fn caught_up() -> bool { done.wait_timeout(std.time.seconds(30)) }
+    fn run(_index: u64) -> Result<moon_lander.tasks.WorkExit, moon_lander.hosting.HostError> {
+        let notified = false
+        moon_lander.tasks.follow<Payment, Ledger>(ledger(), Ledger {}, .{}, poll,
+            { state, event =>
+                std.sys.Stdio.eprintln("delivering ${event.id}")
+                // The process test kills us here, after a commits but before b does.
+                if pause && event.id == "b" {
+                    std.tasks.sleep(std.time.seconds(60)) catch { std.tasks.Cancelled {} => return .Retry("cancelled") }
+                }
+                .Apply(Ledger { receipts: state.receipts + 1, cents: state.cents + event.payload.cents })
+            },
+            { event =>
+                if !notified && event.activity == .Tail { notified = true; done.count_down() }
+            }) catch { _ => return .Err(.Application("receipt processing failed")) }
+        .Ok(.Done)
+    }
+}
+
+priv fn run() -> u8 needs {
+    std.tasks.Tasks, std.sys.Stdio, moon_lander.eventing.JournalStore, moon_lander.tasks.Worker, Progress,
+} fails {
+    moon_lander.eventing.JournalError, moon_lander.configuration.TimeLimitError,
+    moon_lander.tasks.InvalidWorkerCount, std.sys.IoError,
+} {
+    // The same input can be submitted on every restart.
+    let _ = moon_lander.eventing.append("payments", "a", Payment { cents: 250 })?
+    let _ = moon_lander.eventing.append("payments", "b", Payment { cents: 500 })?
+    let host = moon_lander.hosting.Host.new<()>()
+    let grace = moon_lander.configuration.TimeLimit.parse("2s")?
+    let result = moon_lander.tasks.supervise<(), ()>(host, 1, grace,
+        { => .Ok(()) }, { _, _ => () }, { _, _, _ => .Ok(()) },
+        { _ =>
+            if !Progress.caught_up() { return .Err(.Application("receipt timeout")) }
+            .Ok(.Done)
+        })?
+    if result.code != 0 { return result.code }
+    let snapshot = ledger().snapshot(Ledger {})?
+    std.sys.Stdio.write_out("${snapshot.value.receipts} receipts, ${snapshot.value.cents} cents, checkpoint ${snapshot.position}\n")?
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() != 1 && !(args.len() == 2 && args[1] == "--pause") {
+        std.sys.Stdio.eprintln("Usage: recovery JOURNAL [--pause]")
+        return 2
+    }
+    let poll = moon_lander.configuration.TimeLimit.parse("10ms") catch { error => { std.sys.Stdio.eprintln("$error"); return 1 } }
+    provide { std.tasks.PoolTasks, moon_lander.persistence.FileStore(args[0]), Receiver(args.len() == 2, poll) } {
+        run() catch { _ => { std.sys.Stdio.eprintln("Could not recover ledger"); 1 } }
+    }
+}
