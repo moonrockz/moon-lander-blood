@@ -18,6 +18,8 @@ priv layer Receiver(pause: bool, poll: moon_lander.configuration.TimeLimit): moo
     fn caught_up() -> bool { done.wait_timeout(std.time.seconds(30)) }
     fn run(_index: u64) -> Result<moon_lander.tasks.WorkExit, moon_lander.hosting.HostError> {
         let notified = false
+        // Release the waiting command even if decoding or storage fails before the tail.
+        defer { if !notified { done.count_down() } }
         moon_lander.tasks.follow<Payment, Ledger>(ledger(), Ledger {}, .{}, poll,
             { state, event =>
                 std.sys.Stdio.eprintln("delivering ${event.id}")
@@ -51,7 +53,10 @@ priv fn run() -> u8 needs {
             if !Progress.caught_up() { return .Err(.Application("receipt timeout")) }
             .Ok(.Done)
         })?
-    if result.code != 0 { return result.code }
+    if result.code != 0 {
+        for failure in result.failures { std.sys.Stdio.eprintln("$failure") }
+        return result.code
+    }
     let snapshot = ledger().snapshot(Ledger {})?
     std.sys.Stdio.write_out("${snapshot.value.receipts} receipts, ${snapshot.value.cents} cents, checkpoint ${snapshot.position}\n")?
     0

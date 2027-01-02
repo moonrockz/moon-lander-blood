@@ -36,7 +36,16 @@ def exercise(binary, width):
             result = subprocess.run(cmd, env=env, text=True, capture_output=True, timeout=10, check=True)
             assert result.stderr == expected, result
             assert result.stdout == "2 receipts, 750 cents, checkpoint 2\n", result
-        broken = b'{"version":1,"streams":['
+        # A readable journal can still contain state incompatible with this consumer.
+        # The worker must unblock the waiting command on failure before its 30s timeout.
+        image = json.loads(path.read_bytes())
+        image["streams"][0]["saved"][0]["state"] = "false"
+        incompatible = json.dumps(image, separators=(",", ":")).encode()
+        path.write_bytes(incompatible)
+        result = subprocess.run(cmd, env=env, capture_output=True, timeout=10)
+        assert result.returncode == 1 and b"receipt processing failed" in result.stderr, result
+        assert not result.stdout and path.read_bytes() == incompatible
+        broken = b'{"version":1,"streams":'
         path.write_bytes(broken)
         result = subprocess.run(cmd, env=env, capture_output=True, timeout=10)
         assert result.returncode == 1 and not result.stdout and path.read_bytes() == broken
