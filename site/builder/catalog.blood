@@ -220,7 +220,33 @@ priv fn topics(page: Page) -> Vec<Topic> {
                 ("InvalidParallelism", "Use a concurrency limit from 1 through 64. The error retains the rejected value."),
             ] },
         ],
+        .Sinks => [
+            Topic { title: "Route console output", entries: [
+                ("Stream", "Select Out for standard output or Err for standard error."),
+                ("Console", "Provide the stream and layout to write each line immediately. Requires std.sys.Stdio."),
+            ] },
+            Topic { title: "Manage a log file", entries: [
+                ("File", "Reserve an application-owned file path and its numbered archive names for one writer."),
+                ("File.plain", "Append indefinitely to this path. The parent directory must exist."),
+                ("File.rolling", "Set a byte limit for the active file and a count of 1 to 255 retained archives. The newest archive has suffix .1."),
+                ("InvalidFile", "Reject an empty path, zero byte limit or zero archives for a rolling file."),
+                ("File.append", "Append one complete record with its terminator. Rotate before exceeding the limit and keep an oversized record in one piece. Propagate I/O failures."),
+                ("FileLog", "Provide a File and a layout. Each write appends and closes the file before returning. Requires std.sys.Fs."),
+            ] },
+        ],
         .Tasks => [
+            Topic { title: "Drain structured logs", entries: [
+                ("with_logging", "Wrap the whole host run in this callback. Supply PoolTasks and a logging.Writer. The scoped writer drains and flushes before the call returns."),
+                ("Overflow", "Wait parks the producer until a slot opens. Reject immediately reports Full."),
+                ("InvalidCapacity", "Choose 1 to 65,535 waiting events. Zero fails before running the callback."),
+                ("LogQueue", "Share this borrowed queue between producers while the callback runs."),
+                ("LogQueue.submit", "Pass the event from Logger.write. A successful call queues a copy for delivery."),
+                ("AdmissionError", "Full, Cancelled and Closed identify events the queue did not accept."),
+                ("Logged", "Keep the original callback result alongside the final log delivery report."),
+                ("LogReport", "Inspect written and failed counts, the first write error and any separate flush error."),
+                ("MemoryLog", "Install this writer for a short-lived capture. It stores all accepted events until the layer exits."),
+                ("LogCapture", "Read captured events and the flush count inside the MemoryLog layer after the session returns."),
+            ] },
             Topic { title: "Supervise a host", entries: [
                 ("supervise_until", "Pass a fresh CancelSource to request a cooperative stop from outside the host. The driver also signals it when work ends. Close the source after the call."),
                 ("supervise", "Provide the Tasks and Worker layers. Run one command with 1 to 64 workers after readiness. Join them before Stopping and apply the same grace period through Stopped."),
@@ -261,6 +287,15 @@ priv fn topics(page: Page) -> Vec<Topic> {
             ] },
         ],
         .Logging => [
+            Topic { title: "Filter and format", entries: [
+                ("Filter", "Set the default minimum and a list of category overrides. Category matching is case-sensitive."),
+                ("Filter.load", "Read minimum and overrides from a snapshot section. Quote dotted category keys in TOML. Absent settings default to Information."),
+                ("Filter.logger", "Choose the longest matching dot-delimited prefix and create a logger at that threshold."),
+                ("InvalidFilter", "Inspect the path of an invalid category or level without exposing its configured value."),
+                ("Layout", "Select Text for readable output or JsonLines for typed properties and diagnostic locations."),
+                ("Layout.line", "Render a single newline-terminated record. JSON keeps context and positional properties in separate ordered arrays."),
+                ("Writer", "Implement write and flush in a shareable Blood layer. Return errors as data for the session report."),
+            ] },
             Topic { title: "Choose a logger", entries: [
                 ("Logger", "Set a category and minimum level. The default minimum is Information. Each write takes a caller-owned sink."),
                 ("Level", "Levels increase from Trace through Debug, Information, Warning and Error to Critical."),

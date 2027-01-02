@@ -1,9 +1,9 @@
 # Moon-Lander for Blood
 
-`moon_lander` 0.15.0 provides an application host, scoped dependencies, typed configuration,
+`moon_lander` 0.16.0 provides an application host, scoped dependencies, typed configuration,
 request dispatch, notification publication, checkpointed event processing,
 diagnostics and structured logging.
-Optional packages add OPA Rego policy gating, process signals, supervised shutdown, deadlines, concurrent delivery, worker scopes and local actors.
+Optional packages add OPA Rego policy gating, process signals, supervised shutdown, deadlines, concurrent delivery, worker scopes, local actors and rolling log files.
 The [Moon-Lander Suite](https://github.com/moonrockz/moon-lander-suite)
 owns the hosting model in `kb/hosting.md`, the portable requirements in
 `kb/contracts.md` and the scenarios in `conformance/kit/`.
@@ -23,7 +23,8 @@ to run the site locally.
 
 Install the core package at `pkg/moon_lander` for hosting, service lifetimes, configuration,
 requests, ordered publication, eventing, diagnostics and logging. Add the optional
-`pkg/moon_lander.tasks` package for supervision, deadlines, cancellation, concurrent publication and worker scopes.
+`pkg/moon_lander.tasks` package for supervision, deadlines, cancellation, concurrent publication, worker scopes and bounded log delivery.
+Use `pkg/moon_lander.sinks` for console and file writers.
 Use `pkg/moon_lander.actors` for local workers, bounded queues, recovery and parallel gathers.
 Use `pkg/moon_lander.policy` for pure OPA Rego authorization gates powered by
 [rego.blood](https://github.com/moonrockz/rego.blood) with no host capabilities.
@@ -40,6 +41,7 @@ the core and tasks packages. Only the process driver needs a Process grant.
 | [`moon_lander.policy`](pkg/moon_lander.policy) | `Gate.compile`, `Gate.enforce`, `authorize`, `from_error` | [Gate commands with Rego](examples/gate/main.blood) |
 | [`moon_lander.diagnostics`](pkg/moon_lander/diagnostics) | `Code.parse`, `from_config`, `from_binding` | [Match a configuration failure](examples/quickstart/diagnostics.blood) |
 | [`moon_lander.logging`](pkg/moon_lander/logging) | `Logger.write`, `Logger.report`, `Event.all_properties` | [Capture a build event](examples/quickstart/logging.blood) |
+| [`moon_lander.sinks`](pkg/moon_lander.sinks) | `Console`, `File.rolling`, `FileLog` | [Drain a hosted logger](examples/logs/main.blood) |
 | [`moon_lander.eventing`](pkg/moon_lander/eventing) | `Reactor.new`, `Reactor.drive`, `Backoff.delay_ms` | [Fulfill an order](examples/quickstart/eventing.blood) or [replay payments](examples/receipts/main.blood) |
 | [`moon_lander.tasks`](pkg/moon_lander.tasks) | `supervise`, `run_workers`, `send`, `publish`, `publish_concurrent` | [Supervise workers](examples/jobs/supervised/main.blood), [share a ledger](examples/jobs/main.blood), [limit one subscriber](examples/builds/deadlines/main.blood) or [notify all concurrently](examples/builds/main.blood) |
 | [`moon_lander.actors`](pkg/moon_lander.actors) | `System.run_with`, `Ref.ask_within`, `retry`, `gather_cancellable` | [Route jobs](examples/workers/main.blood) or [recover a worker](examples/workers/resilient/main.blood) |
@@ -445,6 +447,65 @@ escape braces. Repeated holes display the first binding and retain each
 supplied value. Unbound names stay literal. `event.property("Target")`
 searches bindings only. `event.all_properties()` includes context first.
 
+### Drain logs through shutdown
+
+The [hosted logging example](examples/logs/main.blood) uses a one-slot
+queue. The command below prints the started, stopping and stopped events.
+Set `LOG_PATH` to select JSON Lines and keep the two newest archives
+alongside the active file. Use a fresh directory for the example.
+
+```sh
+blood_local run logs.main
+logs="$(mktemp -d)"
+LOG_PATH="$logs/events.jsonl" blood_local run logs.main
+cat "$logs/events.jsonl.2" "$logs/events.jsonl.1" "$logs/events.jsonl"
+```
+
+For a separate application, pin these packages to the same revision.
+The example also grants its own package `Env` to select the destination.
+
+```sh
+url=https://github.com/moonrockz/moon-lander-blood.git
+blood_local pkg add "$url" --rev "$rev" --path pkg/moon_lander
+blood_local pkg add "$url" --rev "$rev" --path pkg/moon_lander.tasks --caps Scheduler
+blood_local pkg add "$url" --rev "$rev" --path pkg/moon_lander.sinks --caps Fs --caps Stdio
+```
+
+Use `Filter.load(snapshot, "logging")` and then `filter.logger("app.db.read")`.
+The most specific dot-separated prefix wins. With these settings,
+`app.db.read` uses Error, `app.dbx` uses Debug and `apple` uses Warning.
+
+```toml
+[logging]
+minimum = "Warning"
+
+[logging.overrides]
+app = "Debug"
+"app.db" = "Error"
+```
+
+Choose a `moon_lander.logging.Writer` layer alongside `std.tasks.PoolTasks`.
+
+| Layer | Behavior |
+| --- | --- |
+| `moon_lander.sinks.Console(.Err, .Text)` | Write a readable line to stderr. Use `.Out` for stdout. |
+| `moon_lander.sinks.FileLog(file, .JsonLines)` | Append structured records with separate context and property arrays. |
+| `moon_lander.tasks.MemoryLog` | Capture events and flush counts for tests. Read them through `LogCapture` inside the layer. |
+
+Wrap the entire host run in `moon_lander.tasks.with_logging` and submit
+events from the logger callback with `queue.submit(event)?`. The queue
+holds 1 to 65,535 waiting events. Choose `.Wait` to wait for room or `.Reject`
+to return `Full`. Handle admission failures at the call site. The writer
+attempts accepted events in order, then flushes once. Check both the host
+outcome in `session.result` and `session.report` for write and flush failures.
+
+Use `File.plain(path)` for append-only output or `File.rolling(path, bytes, archives)`
+for size-based rotation. Reserve the path and its numbered siblings for
+one writer. The byte limit includes the newline. The newest archive ends
+in `.1`. A single oversized record stays intact. The parent directory must
+exist. Closing each record flushes application writes to the OS. The writer
+does not request a durable disk sync.
+
 ### Publish a completed build
 
 ```sh
@@ -619,7 +680,7 @@ cd "$consumer"
 cat > package.blood <<'BLOOD'
 Package {
     name: "shipping"
-    version: "0.15.0"
+    version: "0.16.0"
     toolchain: "0.0.30"
     caps: []
 }

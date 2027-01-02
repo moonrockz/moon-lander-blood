@@ -1,4 +1,4 @@
-# Moon-Lander 0.15.0 coverage on Blood 0.0.30
+# Moon-Lander 0.16.0 coverage on Blood 0.0.30
 
 ## Verify the binding
 
@@ -45,6 +45,9 @@ Gherkin steps or establish parity with another language.
 | [Hosted fulfillment](../pkg/moon_lander/eventing/reactor_tests.blood) | `@case.j2.shipment` in `messaging.feature` |
 | [Diagnostics](../pkg/moon_lander/diagnostics/diagnostics_tests.blood) | `@case.diagnostics.namespace` and `@case.diagnostics.invalid` in `observability.feature` |
 | [Logging](../pkg/moon_lander/logging/logging_tests.blood) | `@case.logging.context` and `@case.logging.template` in `observability.feature` |
+| [Filtering and layouts](../pkg/moon_lander/logging/layout_tests.blood) | `@case.logging.category` and `@case.logging.json` in `log_delivery.feature` |
+| [Bounded log delivery](../pkg/moon_lander.tasks/logging_tests.blood) | `@case.delivery.full`, `@case.delivery.drain` and `@case.delivery.failure` in `log_delivery.feature` |
+| [Log rotation](../pkg/moon_lander.sinks/sinks_tests.blood) | `@case.rotation.size` in `log_delivery.feature` |
 
 The [hello tests](../examples/hello/main_tests.blood) cover successful
 preparation and failure before command output. They check lifecycle order
@@ -80,7 +83,7 @@ one-slot queue and retries a read only after a confirmed restart. Latches
 keep a handler busy to test both admission and reply deadlines. Other tests
 cancel blocked sends, recovery delays, retry waits and active gathers.
 
-All 82 required cases in the pinned suite pass. The shipment test checks
+All 88 required cases in the pinned suite pass. The shipment test checks
 the checkpoint after the wake and again when the host reports it has stopped.
 Additional [replay tests](../pkg/moon_lander/eventing/replay_tests.blood)
 cover non-contiguous positions, restart after a failed save, malformed
@@ -107,6 +110,17 @@ same standalone install. At both widths its Stopping observer sees two
 completed worker cleanups. Additional tests interrupt a sleeping Stop hook,
 check that the next hook runs, preserve the first requested code, retain a
 late command error and reject invalid worker counts before preparation.
+
+### Log delivery evidence
+
+The [logging app](../examples/logs) installs core, tasks and sinks from the
+same Git revision in CI. Its release executable writes to the console and
+reopens a real log path at widths 1 and 4. The check reads three JSON records
+in archive order and checks that the final event reached the active file.
+Native tests stall a writer to fill the queue, cancel a waiting producer,
+verify all 64 concurrent submissions arrive once, and inject both a write
+and a flush failure. In-memory file tests cover exact fits, UTF-8 byte counts
+and oversized records.
 
 ### Native process evidence
 
@@ -152,9 +166,12 @@ period. It cannot forcibly terminate blocked native calls. Workers run once
 per host invocation without automatic restarts.
 
 Diagnostics cover checked codes, messages and field locations. Suppression
-rules and bounded collections remain open. Loggers filter by minimum level
-and call synchronous application sinks. Category override rules, asynchronous
-delivery and file rotation remain outside this version.
+rules and bounded collections remain open. Core logging remains synchronous.
+A task session bounds waiting events by count. MemoryLog retains every
+event for the layer lifetime. A stalled writer can delay shutdown indefinitely.
+Each file destination requires one owner and a trusted directory. Archive
+renames are separate operations. Concurrent process writers, crash-safe
+rotation and durable disk synchronization remain outside this version.
 
 The application provides the native Blood pool. Deadline expiry requests
 cooperative cancellation and joins the worker. Non-interruptible calls can
@@ -180,6 +197,8 @@ only. RDF and graph traversal belong to the consuming product.
 
 ## Follow-up work
 
-1. Exercise a real Mission Control adapter in its own repository.
+1. Preserve typed application errors through the host and allow applications
+   to map usage and configuration errors to their own exit codes. Mission Control
+   currently keeps a separate typed problem and translates status 2 to 1.
 2. Measure contention and memory use under sustained mailbox pressure.
 3. Exercise recovery against a durable checkpoint store across process restarts.
