@@ -1,0 +1,97 @@
+namespace moon_lander.configuration
+
+/// Match full variable names and prefixes without ASCII case distinctions.
+/// The predicate sees each incoming table below the document root, before merging.
+pub struct MergePolicy {
+    pub ignored_names: Vec<str> = []
+    pub ignored_prefixes: Vec<str> = []
+    pub atomic: Option<fn(Value) -> bool> = .None
+}
+
+priv fn excluded(policy: MergePolicy, name: str) -> bool {
+    for key in policy.ignored_names {
+        if std.text.eq_ignore_ascii_case(name, key) { return true }
+    }
+    for prefix in policy.ignored_prefixes {
+        if prefix.len() <= name.len() && std.bytes.eq_ignore_ascii_case(name, 0, prefix.len(), prefix) { return true }
+    }
+    false
+}
+
+/// Supply an ordered set of captured inputs without triggering file discovery.
+pub enum Layer {
+    Toml { source: Source, text: str },
+    Parsed { source: Source, document: Value },
+    Environment(Vec<(str, str)>),
+}
+
+pub fn merge(app: str, layers: [Layer], policy: MergePolicy = .{}) -> Snapshot fails { Error } {
+    check_app(app)?
+    let snapshot = Snapshot { root: Branch { key: "" } }
+    let rank = 0u64
+    for layer in layers {
+        match layer {
+            .Toml { source, text } => {
+                let _ = apply_toml(mut snapshot, text, source, rank, false, policy)?
+                rank = rank + 1
+            },
+            .Parsed { source, document } => {
+                if !(document is .Object) { fail .InvalidDocument(source.clone()) }
+                let _ = overlay(mut snapshot.root, [], document, source, rank, policy, true)
+                rank = rank + 1
+            },
+            .Environment(vars) => {
+                rank = apply_environment(mut snapshot, app, vars, policy, false, rank)?
+            },
+        }
+    }
+    snapshot
+}
+
+priv fn keys_at(node: Branch, parts: [str]) -> Option<Vec<str>> {
+    if node.leaf is .Some { return .None }
+    if parts.is_empty() {
+        let names: Vec<str> = []
+        for child in node.children { names.push(child.key.clone()) }
+        names.sort()
+        return .Some(names)
+    }
+    for child in node.children {
+        if child.key == parts[0] { return keys_at(child, parts[1..]) }
+    }
+    .None
+}
+
+/// Sorted literal child keys. An empty table yields Some([]), a missing path or leaf yields None.
+pub fn Snapshot.keys(snapshot: Snapshot, parts: [str]) -> Option<Vec<str>> {
+    keys_at(snapshot.root, parts)
+}
+
+priv fn materialize(node: Branch, parts: [str]) -> Option<Value> {
+    if !parts.is_empty() {
+        if node.leaf is .Some { return .None }
+        for child in node.children {
+            if child.key == parts[0] { return materialize(child, parts[1..]) }
+        }
+        return .None
+    }
+    if node.leaf is .Some(setting) { return .Some(setting.value.clone()) }
+    let fields: Vec<(str, Value)> = []
+    for child in node.children {
+        match move materialize(child, []) {
+            .Some(value) => fields.push((child.key.clone(), value)),
+            .None => (),
+        }
+    }
+    .Some(.Object(fields))
+}
+
+/// Copy a complete merged value. Use at with the same literal segments for a leaf's source.
+pub fn Snapshot.value_at(snapshot: Snapshot, parts: [str]) -> Option<Value> {
+    materialize(snapshot.root, parts)
+}
+
+priv fn is_atomic(policy: MergePolicy, value: Value) -> bool {
+    if policy.atomic is .Some(check) { return check(value) }
+    false
+}

@@ -8,6 +8,7 @@ pub fn from_config(error: moon_lander.configuration.Error) -> Diagnostic {
         .MissingFile(_) => "config.file.missing",
         .UnreadableFile(_) => "config.file.unreadable",
         .InvalidToml { .. } => "config.invalid-toml",
+        .InvalidDocument(_) => "config.invalid-document",
         .InvalidVariable(_) => "config.invalid-variable",
         .Control { .. } => "config.control",
     }

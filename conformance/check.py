@@ -14,6 +14,7 @@ MESSAGING = {
 COMPLETE = {
     "@case.host.": "hosting",
     "@case.config.": "configuration",
+    "@case.layers.": "configuration",
     "@case.binding.": "configuration",
     "@case.time-limits.": "configuration",
     "@case.profiles.": "configuration",
