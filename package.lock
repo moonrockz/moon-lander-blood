@@ -3,10 +3,10 @@ Lock {
     LockedDep {
       name: "rego"
       url: "https://github.com/moonrockz/rego.blood.git"
-      version: "0.1.4"
-      ref: "refs/tags/v0.1.4"
-      commit: "27b6c4a452ba34ea326806d06adb1dfa114787eb"
-      hash: "blake3:4bb14c045a71f2cbff8fd24807cf2af197d102d96c79cbd973ebd032e818a3b2"
+      version: "0.1.5"
+      ref: "refs/tags/v0.1.5"
+      commit: "134fa516df7d215b509c324e92540f2fbad04611"
+      hash: "blake3:0ee56c579eb7c2c89eaeb8b175e3424e2de605309aa256aa4f9b77cfe5e316a4"
       path: "pkg/rego"
     }
     LockedDep {
