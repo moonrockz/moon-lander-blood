@@ -1,0 +1,65 @@
+namespace layers
+
+@derive(Copy)
+priv enum Problem { InvalidYaml, MissingTable, Output }
+
+/// The example accepts a single YAML mapping of nested maps and text settings.
+priv fn node(doc: yaml.Doc, id: yaml.NodeId) -> moon_lander.configuration.Value fails { Problem } {
+    if doc.tag(id) is .Some || doc.anchor(id) is .Some { fail .InvalidYaml }
+    if doc.kind(id) == .Scalar {
+        let .Some(text) = doc.as_str(id) else { fail .InvalidYaml }
+        return .Text(text)
+    }
+    if doc.kind(id) != .Map { fail .InvalidYaml }
+    let fields: Vec<(str, moon_lander.configuration.Value)> = []
+    let next = doc.first_child(id)
+    while next is .Some(key) {
+        if doc.kind(key) != .Scalar || doc.tag(key) is .Some || doc.anchor(key) is .Some { fail .InvalidYaml }
+        let .Some(name) = doc.as_str(key) else { fail .InvalidYaml }
+        let .Some(child) = doc.next_child(id, key) else { fail .InvalidYaml }
+        fields.push((name, node(doc, child)?))
+        next = doc.next_child(id, child)
+    }
+    .Object(fields)
+}
+
+priv fn project(input: str) -> moon_lander.configuration.Value fails { Problem } {
+    let doc = yaml.Doc.parse(input, .{ allow_duplicate_keys: false }) catch { _ => fail .InvalidYaml }
+    let .Some(root) = doc.root_id() else { fail .InvalidYaml }
+    if doc.kind(root) != .Map { fail .InvalidYaml }
+    node(doc, root)?
+}
+
+priv fn reference(value: moon_lander.configuration.Value) -> bool {
+    let .Object(fields) = value else { return false }
+    fields.len() == 1 && fields[0].0 == "env" && fields[0].1 is .Text
+}
+
+priv fn settings() -> moon_lander.configuration.Snapshot fails { Problem, moon_lander.configuration.Error } {
+    let workspace = project("codegen:\n  avro:\n    file.name: schema\n    format: json\n")?
+    moon_lander.configuration.merge("tool", [
+        .Toml { source: .File("system.toml"), text: "[codegen.avro]\nnamespace='shop'\nformat='text'" },
+        .Parsed { source: .File("workspace.yaml"), document: workspace },
+        .Toml { source: .File("member.toml"), text: "codegen.avro.credential={env='TOKEN'}" },
+        .Environment([("TOOL_WORKSPACE", "shop"), ("TOOL_CODEGEN__AVRO__SCALE", "4")]),
+        .Parsed { source: .Named("command line"), document: .Object([
+            ("codegen", .Object([("avro", .Object([("format", .Text("binary"))]))])),
+        ]) },
+    ], .{ ignored_names: ["TOOL_WORKSPACE"], atomic: .Some(reference) })?
+}
+
+priv fn report() needs { std.sys.Stdio } fails { Problem, moon_lander.configuration.Error } {
+    let snapshot = settings()?
+    let .Some(keys) = snapshot.keys(["codegen", "avro"]) else { fail .MissingTable }
+    for key in keys {
+        let .Some(setting) = snapshot.at(["codegen", "avro", key.clone()]) else { fail .MissingTable }
+        std.sys.Stdio.write_out("$key from ${setting.source.label()}\n") catch { _ => fail .Output }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    report() catch {
+        _ => { std.sys.Stdio.eprintln("Could not report extension settings"); return 1 },
+    }
+    0
+}

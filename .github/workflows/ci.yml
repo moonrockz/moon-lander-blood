@@ -80,6 +80,8 @@ jobs:
           "$RUNNER_TEMP/impact" compare examples/impact/harbor Bot 'Human agent' --json |
             jq -e '.left.label == "Bot" and .right.label == "Human agent" and
                    .right.dependents == ["First reply time", "First human reply time"]'
+          blood --frozen build layers.main --release -o "$RUNNER_TEMP/layers"
+          "$RUNNER_TEMP/layers" | grep -Fx 'file.name from workspace.yaml'
           blood --frozen build receipts.main --release -o "$RUNNER_TEMP/receipts"
           "$RUNNER_TEMP/receipts" | grep -Fx '2 receipts, 750 cents, checkpoint 2'
           blood --frozen build hello.main --release -o "$RUNNER_TEMP/hello"

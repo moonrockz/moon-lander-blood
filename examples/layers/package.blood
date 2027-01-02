@@ -1,0 +1,10 @@
+Package {
+    name: "layers"
+    version: "0.11.0"
+    entry: "layers.main"
+    caps: [.Stdio]
+    deps: [
+        Dep { name: "moon_lander", source: .Path { path: "../../pkg/moon_lander" } }
+        Dep { name: "yaml", source: .Blood }
+    ]
+}
