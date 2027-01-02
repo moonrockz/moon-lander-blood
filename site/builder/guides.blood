@@ -143,9 +143,16 @@ priv fn actors(mut v: web.View<()>, source: str) {
     v.h2 { v => v.text("Keep a worker’s address") }
     v.p { v => v.text("Save the reference returned by pool.next() to send multiple messages to one worker. Pass an observer to System.run to match Started and Ended by address. The system assigns fresh addresses on the next run.") }
     v.p { v => v.text("On client exit, workers drain accepted messages before the run returns. A handler can stop its own worker early with Stop. Pending asks then fail with Closed. Returning Continue for an ask reports NoReply and keeps the worker alive.") }
+    v.h2 { v => v.text("Bound a mailbox and retry a read") }
+    v.p { v => v.text("The price lookup keeps one waiting slot per worker. When that slot fills, send waits and try_send returns Full. The message being processed has already left the queue.") }
+    snippet(mut v, "Blood", "let options = moon_lander.actors.PoolOptions { capacity: .Some(1), restarts: .Some(plan) }")
+    v.p { v => v.text("Pass options after the initial states in system.run_with. The example simulates a dropped connection. On the next read, the handler returns Restart. The worker waits one delay, restores its initial state and resumes the queue at the same address. The client retries the read only after receiving Restarted.") }
+    snippet(mut v, "Shell", "blood_local run workers.resilient.main")
+    v.link("${repo()}/blob/main/examples/workers/resilient/main.blood") { v => v.text("Read the price lookup example →") }
+    v.p { v => v.text("Use ask_within to bound the combined wait for admission and a reply. A timeout before acceptance leaves the queue unchanged. After acceptance, work may still finish. Only retry operations that are safe to repeat.") }
     v.h2 { v => v.text("Schedule writes and gather reads") }
     v.p { v => v.text("Use Schedule.exponential with two TimeLimit values and a step count. Inspect the sequence with next_ms or call wait_next before each send. With five steps starting at 3 ms and capped at 10 ms, the delays are 3, 6, 10, 10 and 10 ms.") }
-    v.p { v => v.text("Use gather to run independent requests with a concurrency limit from 1 to 64. Each branch receives an index and its result keeps that position even if a later branch finishes first.") }
+    v.p { v => v.text("Use gather to run independent requests with a concurrency limit from 1 to 64. Each branch receives an index and its result keeps that position even if a later branch finishes first. Choose gather_cancellable to skip pending branches on cancellation and wait for active branches to clean up.") }
     v.link("${repo()}/blob/main/examples/workers/main_tests.blood") { v => v.text("See scheduled writes and concurrent reads →") }
 }
 
@@ -201,7 +208,7 @@ priv fn logging(mut v: web.View<()>, source: str) {
 }
 
 priv fn coverage(mut v: web.View<()>) {
-    v.h2 { v => v.text("77 of 77 suite cases") }
+    v.h2 { v => v.text("82 of 82 suite cases") }
     v.p { v => v.text("The suite defines the portable contracts. The Blood check matches each supported case ID and scenario name to a passing native test at the locked suite revision.") }
     entry(mut v, "moon_lander.hosting", "All eight @case.host.* scenarios cover registration, lifecycle order, preparation, reuse, late listeners, stop requests, partial startup and failures.")
     entry(mut v, "moon_lander.services", "Four @case.services.* cases cover run and operation scopes, partial acquisition, cleanup failures and provider substitution. The tasks package exercises @case.services.workers with a shared counter.")
@@ -212,7 +219,7 @@ priv fn coverage(mut v: web.View<()>) {
     entry(mut v, "moon_lander.process", "The four @case.process.* scenarios cover interrupt, termination during shutdown, the configured budget and structured reporting. The standalone executable also receives real signals.")
     entry(mut v, "moon_lander.tasks.supervise", "The four @case.supervision.* cases cover command completion, worker failure, caller cancellation and one shutdown budget.")
     entry(mut v, "moon_lander.tasks", "@case.j2.concurrent checks overlapping delivery. The @case.j2.local-limit, @case.j2.call-limit, @case.j2.cancel-send and @case.j2.cancel-publish cases cover deadlines, caller cancellation and cleanup.")
-    entry(mut v, "moon_lander.actors", "The @case.j2.counter, @case.j2.events, @case.j2.workers, @case.j2.gather and @case.j2.schedule cases cover mailbox order, lifecycle identity, routing, concurrent branches and capped delays.")
+    entry(mut v, "moon_lander.actors", "The @case.j2.counter, @case.j2.events, @case.j2.workers, @case.j2.gather and @case.j2.schedule cases cover mailbox order, lifecycle identity, routing, concurrent branches and capped delays. Five @case.resilience.* cases cover full queues, ask deadlines, restarts, retries and gather cancellation.")
     entry(mut v, "moon_lander.eventing", "@case.j2.retry checks one-based capped delays. @case.j2.shipment verifies cause, correlation, fulfillment and a saved checkpoint at host shutdown.")
     v.h2 { v => v.text("Binding limits") }
     v.p { v => v.text("Host.run and the reactor run synchronously. Supervision uses the optional native task scheduler. Applications supply storage, retry budgets and duplicate detection. Passing the pinned suite verifies these scenarios only.") }
