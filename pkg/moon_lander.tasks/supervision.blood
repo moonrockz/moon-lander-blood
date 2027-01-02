@@ -1,0 +1,172 @@
+namespace moon_lander.tasks
+
+/// A worker can retire without ending the command. A stop request from
+/// either side ends the whole group and may select an application code.
+@derive(Copy, Eq, Show)
+pub enum WorkExit { Done, Stop(Option<u8>) }
+
+priv struct Budget {
+    priv started: std.sync.Latch
+    priv start: std.sync.Mutex<Option<u64>>
+    priv nanos: u64
+}
+
+priv fn begin(budget: Budget) {
+    budget.start.with { start =>
+        if start is .None {
+            start = .Some(std.perf.now_ns())
+            budget.started.count_down()
+        }
+    }
+}
+
+priv fn remaining(budget: Budget) -> u64 {
+    let start = budget.start.with { value => value }
+    let .Some(at) = start else { return budget.nanos }
+    let elapsed = std.perf.now_ns() - at
+    if elapsed >= budget.nanos { 0 } else { budget.nanos - elapsed }
+}
+
+priv struct Decision {
+    priv reason: Option<moon_lander.hosting.StopReason> = .None
+    priv code: Option<u8> = .None
+    priv failures: Vec<moon_lander.hosting.Failure> = []
+}
+
+// Serialize the decision and the order of observations, never user code.
+priv fn settle(
+    decision: std.sync.Mutex<Decision>, budget: Budget, token: std.tasks.CancelToken,
+    index: Option<u64>, result: Result<WorkExit, moon_lander.hosting.HostError>,
+) needs { std.tasks.Tasks } {
+    let notify = decision.with { state =>
+        let first = state.reason is .None
+        if first && token.is_cancelled() { state.reason = .Some(.Requested) }
+        match result {
+            .Ok(.Done) => if index is .None && state.reason is .None { state.reason = .Some(.Completed) },
+            .Ok(.Stop(code)) => if state.reason is .None {
+                state.reason = .Some(.Requested)
+                state.code = code
+            },
+            .Err(error) => {
+                if state.reason is .None { state.reason = .Some(.Failed) }
+                let stage: moon_lander.hosting.Stage = if index is .Some(i) { .Worker(i) } else { .Command }
+                state.failures.push(moon_lander.hosting.Failure { stage, error: error.clone() })
+            },
+        }
+        if !first || state.reason is .None { return false }
+        begin(budget)
+        true
+    }
+    if notify { token.cancel() }
+}
+
+priv fn admit(decision: std.sync.Mutex<Decision>, token: std.tasks.CancelToken) -> bool needs { std.tasks.Tasks } {
+    decision.with { state => state.reason is .None && !token.is_cancelled() }
+}
+
+/// Supply one shareable layer for the run. Each invocation owns its index.
+pub shareable service Worker {
+    fn run(index: u64) -> Result<WorkExit, moon_lander.hosting.HostError>
+}
+
+// Each worker needs its own task even at width one. A parked worker
+// must never prevent a later worker from signalling the stop.
+priv fn launch(
+    budget: Budget, count: u64, token: std.tasks.CancelToken, decision: std.sync.Mutex<Decision>,
+) needs { std.tasks.Tasks, Worker } {
+    scope {
+        let jobs: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.with_capacity(count)
+        for i in 0..count {
+            let job = fork {
+                if admit(decision, token) {
+                    settle(decision, budget, token, .Some(i), Worker.run(i))
+                }
+            }
+            jobs.push_linear(move job)
+        }
+        for job in move jobs { job.join_ok() }
+    }
+}
+
+priv fn drive(
+    budget: Budget, count: u64,
+    command: () -> Result<WorkExit, moon_lander.hosting.HostError> from {},
+) -> Decision needs { std.tasks.Tasks, Worker } {
+    let decision = std.sync.Mutex.new(Decision {})
+    scope {
+        let token = std.tasks.scope_token()
+        let cancellation = fork {
+            token.wait()
+            begin(budget)
+        }
+        let workers = fork { launch(budget, count, token, decision) }
+        if admit(decision, token) {
+            let response = command()
+            settle(decision, budget, token, .None, response)
+        }
+        workers.join_ok()
+        cancellation.join_ok()
+    }
+    decision.into_inner()
+}
+
+/// Start the worker group after readiness. The inner scope cancels work,
+/// while a separate timer cancels the surrounding scope only on expiry.
+pub fn supervise<T: std.Storable, S: std.Storable>(
+    host: moon_lander.hosting.Host<T>, count: u64, grace: moon_lander.configuration.TimeLimit,
+    prepare: () -> Result<S, moon_lander.hosting.HostError> from {},
+    observe: (mut moon_lander.hosting.Run<S>, moon_lander.hosting.Event) -> () from {},
+    hook: (mut moon_lander.hosting.Run<S>, T, moon_lander.hosting.Phase) -> Result<(), moon_lander.hosting.HostError> from {},
+    command: (mut S) -> Result<WorkExit, moon_lander.hosting.HostError> from {},
+) -> moon_lander.hosting.Outcome<S> needs { std.tasks.Tasks, Worker } fails { InvalidWorkerCount } {
+    if count == 0 || count > 64 { fail InvalidWorkerCount { value: count } }
+    let budget = Budget {
+        started: std.sync.Latch.new(1)
+        start: std.sync.Mutex.new(Option.None)
+        nanos: grace.milliseconds() * 1_000_000
+    }
+    defer { let _ = budget.start.into_inner() }
+    scope {
+        let outer = std.tasks.scope_token()
+        let timer = fork {
+            budget.started.wait()
+            while !outer.wait_timeout(remaining(budget)) {
+                if remaining(budget) == 0 { outer.cancel(); break }
+            }
+        }
+        let outcome = host.run<T, S>(
+            prepare,
+            { run, event =>
+                if event == .Stopping { begin(budget) }
+                if remaining(budget) == 0 { outer.cancel() }
+                observe(mut run, event)
+                if run.reason() is .Some { begin(budget) }
+            },
+            { run, service, phase =>
+                if remaining(budget) == 0 { outer.cancel() }
+                let result = hook(mut run, service, phase)
+                if result is .Err || run.reason() is .Some { begin(budget) }
+                result
+            },
+            { run =>
+                let state = drive(budget, count, { => command(mut run.services) })
+                let cause = state.reason ?? .Requested
+                if cause == .Requested { run.request_stop(state.code) }
+                run.finish_work(cause, move state.failures)
+                .Ok(())
+            },
+        )
+        let late = remaining(budget) == 0
+        outer.cancel()
+        begin(budget)
+        timer.join_ok()
+        if late {
+            if outcome.failures.is_empty() { outcome.code = 1 }
+            outcome.failures.push(moon_lander.hosting.Failure {
+                stage: .Shutdown
+                error: .Application("Shutdown exceeded ${grace.canonical()}")
+            })
+        }
+        outcome
+    }
+}

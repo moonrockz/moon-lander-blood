@@ -16,7 +16,7 @@ pub enum RegistrationError { Invalid(str), Duplicate { existing: str, attempted:
 pub enum HostError { Usage(str), Configuration(str), Application(str) }
 
 @derive(Eq, Show)
-pub enum Stage { Prepare, Hook { service: str, phase: Phase }, Command }
+pub enum Stage { Prepare, Hook { service: str, phase: Phase }, Command, Worker(u64), Shutdown }
 
 @derive(Eq, Show)
 pub struct Failure { pub stage: Stage, pub error: HostError }
@@ -77,10 +77,20 @@ pub struct Run<S> {
     priv code: u8 = 0
     priv requested: bool = false
     priv raised: Vec<Event> = []
+    priv failures: Vec<Failure> = []
     priv observers: Vec<Observer<S>> = []
 }
 
 pub fn Run.reason<S>(run: Run<S>) -> Option<StopReason> { run.cause }
+
+/// Commit the first observed work outcome before Stopping. Preserve late
+/// command and worker failures even when a stop has already won.
+pub fn Run.finish_work<S>(
+    mut run: Run<S>, reason: StopReason, move failures: Vec<Failure>,
+) {
+    if run.cause is .None { run.cause = .Some(reason) }
+    for failure in move failures { run.failures.push(failure) }
+}
 
 /// Select a process code without ending the command.
 pub fn Run.set_exit_code<S>(mut run: Run<S>, code: u8) { run.code = code }
@@ -133,7 +143,7 @@ pub fn Host.run<T: std.Storable, S: std.Storable>(
             return Outcome { services: .None, reason: .StartFailed, failures, code }
         },
     }
-    let run = Run<S> { services }
+    let run = Run<S> { services, failures }
     let eligible = Vec.filled(host.entries.len(), false)
     for phase in [Phase.Starting, .Start, .Started] {
         for i in 0..host.entries.len() {
@@ -144,7 +154,7 @@ pub fn Host.run<T: std.Storable, S: std.Storable>(
                 match move hook(mut run, entry.service, phase) {
                     .Ok => (),
                     .Err(error) => {
-                        failures.push(Failure { stage: .Hook { service: entry.name.clone(), phase }, error })
+                        run.failures.push(Failure { stage: .Hook { service: entry.name.clone(), phase }, error })
                         if run.cause is .None { run.cause = .Some(.StartFailed) }
                         break
                     },
@@ -164,7 +174,7 @@ pub fn Host.run<T: std.Storable, S: std.Storable>(
             .Ok => if run.cause is .None { run.cause = .Some(.Completed) },
             .Err(error) => {
                 if run.cause is .None { run.cause = .Some(.Failed) }
-                failures.push(Failure { stage: .Command, error })
+                run.failures.push(Failure { stage: .Command, error })
             },
         }
     }
@@ -179,13 +189,13 @@ pub fn Host.run<T: std.Storable, S: std.Storable>(
             if !entry.phases.contains(phase) { continue }
             match move hook(mut run, entry.service, phase) {
                 .Ok => (),
-                .Err(error) => failures.push(Failure { stage: .Hook { service: entry.name.clone(), phase }, error }),
+                .Err(error) => run.failures.push(Failure { stage: .Hook { service: entry.name.clone(), phase }, error }),
             }
         }
     }
     run.raise(.Stopped)
     observe(mut run, .Stopped)
-    let code = status(failures, run.code)
+    let code = status(run.failures, run.code)
     let reason = run.cause ?? .Completed
-    Outcome { services: .Some(move run.services), reason, failures, code }
+    Outcome { services: .Some(move run.services), reason, failures: move run.failures, code }
 }
