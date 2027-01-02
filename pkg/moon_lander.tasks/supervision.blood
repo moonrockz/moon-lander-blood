@@ -6,7 +6,7 @@ namespace moon_lander.tasks
 pub enum WorkExit { Done, Stop(Option<u8>) }
 
 priv struct Budget {
-    priv started: std.sync.Latch
+    priv stop: std.tasks.CancelSource
     priv start: std.sync.Mutex<Option<u64>>
     priv nanos: u64
 }
@@ -15,7 +15,7 @@ priv fn begin(budget: Budget) {
     budget.start.with { start =>
         if start is .None {
             start = .Some(std.perf.now_ns())
-            budget.started.count_down()
+            budget.stop.cancel()
         }
     }
 }
@@ -40,7 +40,7 @@ priv fn settle(
 ) needs { std.tasks.Tasks } {
     let notify = decision.with { state =>
         let first = state.reason is .None
-        if first && token.is_cancelled() { state.reason = .Some(.Requested) }
+        if first && (token.is_cancelled() || budget.stop.is_cancelled()) { state.reason = .Some(.Requested) }
         match result {
             .Ok(.Done) => if index is .None && state.reason is .None { state.reason = .Some(.Completed) },
             .Ok(.Stop(code)) => if state.reason is .None {
@@ -60,8 +60,8 @@ priv fn settle(
     if notify { token.cancel() }
 }
 
-priv fn admit(decision: std.sync.Mutex<Decision>, token: std.tasks.CancelToken) -> bool needs { std.tasks.Tasks } {
-    decision.with { state => state.reason is .None && !token.is_cancelled() }
+priv fn admit(decision: std.sync.Mutex<Decision>, token: std.tasks.CancelToken, budget: Budget) -> bool needs { std.tasks.Tasks } {
+    decision.with { state => state.reason is .None && !token.is_cancelled() && !budget.stop.is_cancelled() }
 }
 
 /// Supply one shareable layer for the run. Each invocation owns its index.
@@ -78,7 +78,7 @@ priv fn launch(
         let jobs: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.with_capacity(count)
         for i in 0..count {
             let job = fork {
-                if admit(decision, token) {
+                if admit(decision, token, budget) {
                     settle(decision, budget, token, .Some(i), Worker.run(i))
                 }
             }
@@ -99,13 +99,18 @@ priv fn drive(
             token.wait()
             begin(budget)
         }
+        let external = fork {
+            budget.stop.token().wait()
+            token.cancel()
+        }
         let workers = fork { launch(budget, count, token, decision) }
-        if admit(decision, token) {
+        if admit(decision, token, budget) {
             let response = command()
             settle(decision, budget, token, .None, response)
         }
         workers.join_ok()
         cancellation.join_ok()
+        external.join_ok()
     }
     decision.into_inner()
 }
@@ -119,22 +124,40 @@ pub fn supervise<T: std.Storable, S: std.Storable>(
     hook: (mut moon_lander.hosting.Run<S>, T, moon_lander.hosting.Phase) -> Result<(), moon_lander.hosting.HostError> from {},
     command: (mut S) -> Result<WorkExit, moon_lander.hosting.HostError> from {},
 ) -> moon_lander.hosting.Outcome<S> needs { std.tasks.Tasks, Worker } fails { InvalidWorkerCount } {
+    let stop = std.tasks.CancelSource.new()
+    defer stop.close()
+    supervise_until<T, S>(host, count, grace, stop, prepare, observe, hook, command)?
+}
+
+/// Use a fresh source per run. A stop cancels active work without cancelling
+/// the shutdown hooks. The driver also signals the source when work ends.
+pub fn supervise_until<T: std.Storable, S: std.Storable>(
+    host: moon_lander.hosting.Host<T>, count: u64, grace: moon_lander.configuration.TimeLimit,
+    stop: std.tasks.CancelSource,
+    prepare: () -> Result<S, moon_lander.hosting.HostError> from {},
+    observe: (mut moon_lander.hosting.Run<S>, moon_lander.hosting.Event) -> () from {},
+    hook: (mut moon_lander.hosting.Run<S>, T, moon_lander.hosting.Phase) -> Result<(), moon_lander.hosting.HostError> from {},
+    command: (mut S) -> Result<WorkExit, moon_lander.hosting.HostError> from {},
+) -> moon_lander.hosting.Outcome<S> needs { std.tasks.Tasks, Worker } fails { InvalidWorkerCount } {
     if count == 0 || count > 64 { fail InvalidWorkerCount { value: count } }
     let budget = Budget {
-        started: std.sync.Latch.new(1)
+        stop: stop.share()
         start: std.sync.Mutex.new(Option.None)
         nanos: grace.milliseconds() * 1_000_000
     }
-    defer { let _ = budget.start.into_inner() }
+    defer { budget.stop.close(); let _ = budget.start.into_inner() }
     scope {
         let outer = std.tasks.scope_token()
         let timer = fork {
-            budget.started.wait()
+            // A signal can arrive during startup, before the command scope exists.
+            budget.stop.token().wait()
+            begin(budget)
             while !outer.wait_timeout(remaining(budget)) {
                 if remaining(budget) == 0 { outer.cancel(); break }
             }
         }
-        let outcome = host.run<T, S>(
+        let outcome = host.run_until<T, S>(
+            { => stop.is_cancelled() || std.tasks.scope_cancelled() },
             prepare,
             { run, event =>
                 if event == .Stopping { begin(budget) }
@@ -145,6 +168,7 @@ pub fn supervise<T: std.Storable, S: std.Storable>(
             { run, service, phase =>
                 if remaining(budget) == 0 { outer.cancel() }
                 let result = hook(mut run, service, phase)
+                if run.reason() is .None && stop.is_cancelled() { run.request_stop(.None) }
                 if result is .Err || run.reason() is .Some { begin(budget) }
                 result
             },

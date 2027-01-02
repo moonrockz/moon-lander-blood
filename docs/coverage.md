@@ -1,4 +1,4 @@
-# Moon-Lander 0.13.0 coverage on Blood 0.0.30
+# Moon-Lander 0.14.0 coverage on Blood 0.0.30
 
 ## Verify the binding
 
@@ -25,6 +25,7 @@ Gherkin steps or establish parity with another language.
 | Test file | Suite cases |
 | --- | --- |
 | [Hosting](../pkg/moon_lander/hosting/hosting_tests.blood) | All eight `@case.host.*` examples in `hosting.feature` |
+| [Process hosting](../pkg/moon_lander.process/process_tests.blood) | `@case.process.interrupt`, `@case.process.terminate`, `@case.process.settings` and `@case.process.logging` in `process.feature` |
 | [Supervision](../pkg/moon_lander.tasks/supervision_tests.blood) | `@case.supervision.complete`, `@case.supervision.failure`, `@case.supervision.cancel` and `@case.supervision.budget` in `supervision.feature` |
 | [Service lifetimes](../pkg/moon_lander/services/scope_tests.blood) | `@case.services.scopes`, `@case.services.partial`, `@case.services.cleanup` and `@case.services.substitute` in `services.feature` |
 | [Worker dependencies](../pkg/moon_lander.tasks/workers_tests.blood) | `@case.services.workers` in `services.feature` |
@@ -73,7 +74,7 @@ progress. The schedule case checks the exact sequence without relying on
 wall-clock timing. Separate tests cover cancellation, client failure,
 stopped mailboxes, missing replies and fresh addresses across runs.
 
-All 73 required cases in the pinned suite pass. The shipment test checks
+All 77 required cases in the pinned suite pass. The shipment test checks
 the checkpoint after the wake and again when the host reports it has stopped.
 Additional [replay tests](../pkg/moon_lander/eventing/replay_tests.blood)
 cover non-contiguous positions, restart after a failed save, malformed
@@ -101,14 +102,26 @@ completed worker cleanups. Additional tests interrupt a sleeping Stop hook,
 check that the next hook runs, preserve the first requested code, retain a
 late command error and reject invalid worker counts before preparation.
 
+### Native process evidence
+
+The [daemon check](../examples/daemon/check.py) sends real SIGINT and SIGTERM
+to a release binary at scheduler widths 1 and 4. It checks worker cleanup
+before Stopping, termination after a command failure, budget exhaustion,
+exit codes and rejection of invalid configuration before readiness.
+CI builds this consumer from a standalone Git installation on Ubuntu.
+In-memory signal tests cover multiple signals, watcher disposal and
+independent read and close errors.
+
 ## Gaps
 
 The synchronous host accepts
 ASCII service identifiers, using a letter first and letters, digits,
 underscores, hyphens and dots thereafter. It rejects trailing dots, reserved
-device names and names over 128 bytes. Unicode service names and process
-signals remain outside this driver. The optional tasks package adds
-supervision and a cooperative shutdown deadline to the same lifecycle.
+device names and names over 128 bytes. Unicode service names remain outside
+this driver. The optional tasks package adds supervision and a cooperative
+shutdown deadline. The process package handles interrupt and termination
+at the application boundary. Install its watcher before spawning threads
+on Linux. Windows console behavior and other signals are unverified.
 The application supplies argument parsing and preparation.
 `run_workers` runs bounded batches. Use `supervise` for a command with background workers. An admitted worker that ignores cancellation
 can delay return indefinitely. Shared state needs a shareable provider and
@@ -160,5 +173,5 @@ only. RDF and graph traversal belong to the consuming product.
 ## Follow-up work
 
 1. Exercise a real Mission Control adapter in its own repository.
-2. Connect interrupt and termination signals to supervised shutdown and verify exit-code precedence.
+2. Exercise bounded actor mailboxes, backpressure and request deadlines.
 3. Exercise recovery against a durable checkpoint store across process restarts.

@@ -1,0 +1,11 @@
+Package {
+    name: "daemon"
+    version: "0.14.0"
+    entry: "daemon.main"
+    caps: [.Env, .Stdio, .Scheduler, .Process]
+    deps: [
+        Dep { name: "moon_lander" }
+        Dep { name: "moon_lander.tasks", caps: [.Scheduler] }
+        Dep { name: "moon_lander.process", caps: [.Scheduler, .Process] }
+    ]
+}

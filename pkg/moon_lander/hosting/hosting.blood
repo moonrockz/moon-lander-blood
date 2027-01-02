@@ -134,6 +134,25 @@ pub fn Host.run<T: std.Storable, S: std.Storable>(
     hook: (mut Run<S>, T, Phase) -> Result<(), HostError> from { hook },
     command: (mut Run<S>) -> Result<(), HostError> from { command },
 ) -> Outcome<S> {
+    host.run_until<T, S>({ => false }, prepare, observe, hook, command)
+}
+
+priv fn Run.admit<S>(mut run: Run<S>, stop_requested: () -> bool from { stop_requested }) -> bool {
+    if run.cause is .Some { return false }
+    if !stop_requested() { return true }
+    run.request_stop(.None)
+    false
+}
+
+/// Check for external stops after preparation, before each startup turn,
+/// readiness and command admission. Never gate earned cleanup on this check.
+pub fn Host.run_until<T: std.Storable, S: std.Storable>(
+    host: Host<T>, stop_requested: () -> bool from { stop_requested },
+    prepare: () -> Result<S, HostError> from { prepare },
+    observe: (mut Run<S>, Event) -> () from { observe },
+    hook: (mut Run<S>, T, Phase) -> Result<(), HostError> from { hook },
+    command: (mut Run<S>) -> Result<(), HostError> from { command },
+) -> Outcome<S> {
     let failures: Vec<Failure> = []
     let services = match move prepare() {
         .Ok(value) => value,
@@ -147,7 +166,7 @@ pub fn Host.run<T: std.Storable, S: std.Storable>(
     let eligible = Vec.filled(host.entries.len(), false)
     for phase in [Phase.Starting, .Start, .Started] {
         for i in 0..host.entries.len() {
-            if run.cause is .Some { break }
+            if !run.admit(stop_requested) { break }
             let entry = host.entries[i]
             let has_start = entry.phases.contains(.Start)
             if entry.phases.contains(phase) {
@@ -165,11 +184,11 @@ pub fn Host.run<T: std.Storable, S: std.Storable>(
             }
         }
     }
-    if run.cause is .None {
+    if run.admit(stop_requested) {
         run.raise(.Started)
         observe(mut run, .Started)
     }
-    if run.cause is .None {
+    if run.admit(stop_requested) {
         match move command(mut run) {
             .Ok => if run.cause is .None { run.cause = .Some(.Completed) },
             .Err(error) => {
