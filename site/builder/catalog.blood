@@ -15,6 +15,18 @@ priv fn topics(page: Page) -> Vec<Topic> {
                 ("Failure", "Acquire skips the body and release. Body and Release identify a single failure. Both retains the body and release errors together."),
             ] },
         ],
+        .Process => [
+            Topic { title: "Configure a process", entries: [
+                ("Options", "Set shutdown_timeout to a checked TimeLimit and workers to a count from 1 to 64. The default count is one."),
+                ("options", "Bind a section of a configuration snapshot. Invalid settings retain the field name and winning source."),
+                ("supervise", "Open a watcher on the calling thread before the first fork. Supply shareable callbacks and a Worker layer. An open failure escapes as IoError before the host starts."),
+            ] },
+            Topic { title: "Inspect the result", entries: [
+                ("Report", "Keep the host outcome, first interrupt or termination signal and any watcher read or close errors separately."),
+                ("Report.code", "Return 130 for SIGINT or 143 for SIGTERM. Without a signal use the host code, or 1 for a watcher failure when the host has no failures."),
+                ("Report.log", "Send one error record per host or watcher failure, then a summary with Reason, Signal and ExitCode. The sink controls output."),
+            ] },
+        ],
         .Hosting => [
             Topic { title: "Build a service plan", entries: [
                 ("Host", "A reusable plan. T identifies the kind of service to pass to each hook. Use () for a single implementation or an enum for several."),
@@ -27,6 +39,7 @@ priv fn topics(page: Page) -> Vec<Topic> {
                 ("Host.run", "Prepare fresh state, observe lifetime events, run service hooks and execute one command. Failed preparation skips startup and the command. Hook and command errors are returned as values so shutdown can finish."),
                 ("Run", "The services field holds the shared state for this invocation. Observers, hooks and the command see the same state."),
                 ("Event", "Started signals readiness. Stopping precedes cleanup and Stopped follows it. These events belong to the entire run."),
+                ("Failure.log", "Log the stage and kind of failure, plus the service and phase or worker index where applicable. The error text is omitted."),
                 ("Event.log", "Send an Information event with a Phase property from the observer in Host.run. The application supplies the logger and sink."),
                 ("Run.on", "Attach a noncapturing listener to a lifetime event. Registering after the event fires invokes the listener immediately."),
                 ("Run.finish_work", "Used by supervised drivers to commit the first cause and retain late work failures before Stopping. Existing stop requests keep their cause."),
@@ -175,6 +188,7 @@ priv fn topics(page: Page) -> Vec<Topic> {
         ],
         .Tasks => [
             Topic { title: "Supervise a host", entries: [
+                ("supervise_until", "Pass a fresh CancelSource to request a cooperative stop from outside the host. The driver also signals it when work ends. Close the source after the call."),
                 ("supervise", "Provide the Tasks and Worker layers. Run one command with 1 to 64 workers after readiness. Join them before Stopping and apply the same grace period through Stopped."),
                 ("Worker", "Supply a shareable Blood layer. Its run method receives the zero-based index. Return a HostError to cancel the group and record the failing worker."),
                 ("WorkExit", "Done retires one worker or completes the command. Stop requests shutdown from either side with an optional exit code."),

@@ -31,7 +31,7 @@ priv fn quickstart(mut v: web.View<()>) {
     v.p { v => v.text("In your own Blood package, add the core dependency below. Commit the generated lock file to pin the revision. Your application supplies any effects for commands and service hooks.") }
     snippet(mut v, "Shell", "blood_local pkg add ${repo()}.git --branch main --path pkg/moon_lander")
     v.p { v => v.text("Copy a test from a core capability guide into your package, change the namespace to your package name and run blood_local --frozen test.") }
-    v.p { v => v.text("Cancellable requests, deadlines and concurrent publication use the optional moon_lander.tasks package. Stateful workers and schedules use moon_lander.actors. Both optional packages require a scheduler grant.") }
+    v.p { v => v.text("Cancellable requests, deadlines and concurrent publication use the optional moon_lander.tasks package. Stateful workers and schedules use moon_lander.actors. Both require a scheduler grant. For OS signals add moon_lander.process with Scheduler and Process grants.") }
     for page in capabilities() {
         v.p { v => v.link(guide_url(page)) { v => v.text("${page_name(page)} example →") } }
     }
@@ -42,6 +42,19 @@ priv fn quickstart(mut v: web.View<()>) {
     v.p { v => v.text("Version 0.2.0 moves the public names into two namespaces. Keep the same package path and update the dependency pin and call sites together.") }
     entry(mut v, "moon_lander.hosting", "Move all host types here, including Host, Run, Outcome, Phase and HostError. Calls on an existing host stay the same.")
     entry(mut v, "moon_lander.mediator", "Move send, Middleware and Rejected here. For example, call moon_lander.mediator.send in place of moon_lander.send.")
+}
+
+priv fn process_guide(mut v: web.View<()>, source: str) {
+    v.h2 { v => v.text("Stop a running service") }
+    v.p { v => v.text("Build the executable and run it directly. Wait for ready, then press Ctrl+C. Both workers finish before Stopping. The summary keeps the requested stop reason and reports SIGINT with exit code 130. SIGTERM returns 143.") }
+    snippet(mut v, "Shell", "blood_local --frozen build daemon.main --release -o ./daemon\nDAEMON_HOST__SHUTDOWN_TIMEOUT=2s ./daemon")
+    v.h2 { v => v.text("Add the process driver") }
+    v.p { v => v.text("Use the same revision for all three packages. Grant Scheduler and Process to the driver. The example also reads environment variables and writes to standard error.") }
+    snippet(mut v, "Shell", "blood_local pkg add ${repo()}.git --branch main --path pkg/moon_lander\nblood_local pkg add ${repo()}.git --branch main --path pkg/moon_lander.tasks --caps Scheduler\nblood_local pkg add ${repo()}.git --branch main --path pkg/moon_lander.process --caps Scheduler --caps Process")
+    v.p { v => v.text("Call supervise on the main thread before the first fork so Linux workers inherit the signal mask. The watcher remains on its opening thread. Host callbacks run on the pool and need shareable services.") }
+    v.p { v => v.text("Bind the budget before starting the host. Try a 15ms budget to interrupt the simulated 250ms flush. The failure records identify the hook and exhausted budget. The first signal still determines the process code.") }
+    snippet(mut v, "daemon/main.blood", source)
+    v.link(guide_url(.Tasks)) { v => v.text("Explore supervised shutdown →") }
 }
 
 priv fn services(mut v: web.View<()>, source: str) {
@@ -188,7 +201,7 @@ priv fn logging(mut v: web.View<()>, source: str) {
 }
 
 priv fn coverage(mut v: web.View<()>) {
-    v.h2 { v => v.text("73 of 73 suite cases") }
+    v.h2 { v => v.text("77 of 77 suite cases") }
     v.p { v => v.text("The suite defines the portable contracts. The Blood check matches each supported case ID and scenario name to a passing native test at the locked suite revision.") }
     entry(mut v, "moon_lander.hosting", "All eight @case.host.* scenarios cover registration, lifecycle order, preparation, reuse, late listeners, stop requests, partial startup and failures.")
     entry(mut v, "moon_lander.services", "Four @case.services.* cases cover run and operation scopes, partial acquisition, cleanup failures and provider substitution. The tasks package exercises @case.services.workers with a shared counter.")
@@ -196,6 +209,7 @@ priv fn coverage(mut v: web.View<()>) {
     entry(mut v, "moon_lander.mediator", "Request dispatch covers @case.j2.reply, @case.j2.reject and @case.j2.nested. Ordered publication and recovery cover @case.j2.publish and @case.j2.immediate.")
     entry(mut v, "moon_lander.diagnostics", "@case.diagnostics.namespace and @case.diagnostics.invalid check code boundaries and rejection.")
     entry(mut v, "moon_lander.logging", "@case.logging.context and @case.logging.template check property order, types and rendering.")
+    entry(mut v, "moon_lander.process", "The four @case.process.* scenarios cover interrupt, termination during shutdown, the configured budget and structured reporting. The standalone executable also receives real signals.")
     entry(mut v, "moon_lander.tasks.supervise", "The four @case.supervision.* cases cover command completion, worker failure, caller cancellation and one shutdown budget.")
     entry(mut v, "moon_lander.tasks", "@case.j2.concurrent checks overlapping delivery. The @case.j2.local-limit, @case.j2.call-limit, @case.j2.cancel-send and @case.j2.cancel-publish cases cover deadlines, caller cancellation and cleanup.")
     entry(mut v, "moon_lander.actors", "The @case.j2.counter, @case.j2.events, @case.j2.workers, @case.j2.gather and @case.j2.schedule cases cover mailbox order, lifecycle identity, routing, concurrent branches and capped delays.")
@@ -210,7 +224,7 @@ priv fn coverage(mut v: web.View<()>) {
 
 priv fn guide(mut v: web.View<()>, page: Page, example: str, timed: str, supervised: str) {
     let label = match page {
-        .Hosting | .Services | .Configuration | .Mediator | .Diagnostics | .Logging | .Tasks | .Actors | .Eventing => module_name(page),
+        .Hosting | .Process | .Services | .Configuration | .Mediator | .Diagnostics | .Logging | .Tasks | .Actors | .Eventing => module_name(page),
         .Coverage => "Suite conformance", _ => "Getting started",
     }
     v.el("article", class: "wrap") { v =>
@@ -222,6 +236,7 @@ priv fn guide(mut v: web.View<()>, page: Page, example: str, timed: str, supervi
         }
         match page {
             .Quickstart => quickstart(mut v), .Hosting => hosting(mut v, example),
+            .Process => process_guide(mut v, example),
             .Services => services(mut v, example),
             .Configuration => configuration(mut v, example),
             .Diagnostics => diagnostics(mut v, example), .Logging => logging(mut v, example),

@@ -1,9 +1,9 @@
 # Moon-Lander for Blood
 
-`moon_lander` 0.13.0 provides an application host, scoped dependencies, typed configuration,
+`moon_lander` 0.14.0 provides an application host, scoped dependencies, typed configuration,
 request dispatch, notification publication, checkpointed event processing,
 diagnostics and structured logging.
-Optional packages add supervised shutdown, deadlines, concurrent delivery, worker scopes and local actors.
+Optional packages add process signals, supervised shutdown, deadlines, concurrent delivery, worker scopes and local actors.
 The [Moon-Lander Suite](https://github.com/moonrockz/moon-lander-suite)
 owns the hosting model in `kb/hosting.md`, the portable requirements in
 `kb/contracts.md` and the scenarios in `conformance/kit/`.
@@ -25,11 +25,13 @@ Install the core package at `pkg/moon_lander` for hosting, service lifetimes, co
 requests, ordered publication, eventing, diagnostics and logging. Add the optional
 `pkg/moon_lander.tasks` package for supervision, deadlines, cancellation, concurrent publication and worker scopes.
 Use `pkg/moon_lander.actors` for local workers, schedules and bounded gather.
-Each optional package depends directly on the core.
+For interrupt and termination handling use `pkg/moon_lander.process` with
+the core and tasks packages. Only the process driver needs a Process grant.
 
 | Namespace | Start here | Example |
 | --- | --- | --- |
 | [`moon_lander.hosting`](pkg/moon_lander/hosting) | `Host.new`, `Host.add`, `Host.run` | [Prepare and share state](examples/quickstart/hosting.blood) |
+| [`moon_lander.process`](pkg/moon_lander.process) | `options`, `supervise`, `Report.code`, `Report.log` | [Run a long-lived daemon](examples/daemon/main.blood) |
 | [`moon_lander.services`](pkg/moon_lander/services) | `scoped`, `Failure` | [Supply a test provider](examples/quickstart/services.blood) |
 | [`moon_lander.configuration`](pkg/moon_lander/configuration) | `load`, `resolve`, `merge`, `Snapshot.keys`, `Snapshot.bind` | [Bind server settings](examples/quickstart/configuration.blood) or [inspect an extension table](examples/layers/main.blood) |
 | [`moon_lander.mediator`](pkg/moon_lander/mediator) | `send`, `Middleware`, `Topic.publish` | [Send a request or publish a notification](examples/quickstart/mediator.blood) |
@@ -164,6 +166,54 @@ first observed stop cause. Draining tasks, all shutdown hooks and the Stopped
 event share that budget. Expiry interrupts cooperative waits and adds one
 `Shutdown` failure. The driver attempts every eligible hook and joins all
 work even if a non-interruptible operation delays return beyond the deadline.
+
+### Stop a service with Ctrl+C or SIGTERM
+
+Build the [daemon](examples/daemon/main.blood) and run the binary directly.
+Wait for `ready`, then press Ctrl+C. The workers finish before the Stopping
+event. The process prints a structured summary and exits with status 130.
+
+```sh
+blood_local --frozen build daemon.main --release -o ./daemon
+DAEMON_HOST__SHUTDOWN_TIMEOUT=2s ./daemon
+```
+
+The [process check](examples/daemon/check.py) starts its own child processes,
+sends SIGINT and SIGTERM and checks the exit status and event order at
+scheduler widths 1 and 4. Run it with `python3 examples/daemon/check.py ./daemon`.
+
+For a standalone app, add `.Process` and `.Scheduler` to its capabilities.
+The example also needs `.Env` and `.Stdio`. Install all three packages at
+the same Git revision and commit the generated lock file.
+
+```sh
+repo=https://github.com/moonrockz/moon-lander-blood.git
+blood_local pkg add "$repo" --branch main --path pkg/moon_lander
+blood_local pkg add "$repo" --branch main --path pkg/moon_lander.tasks --caps Scheduler
+blood_local pkg add "$repo" --branch main --path pkg/moon_lander.process --caps Scheduler --caps Process
+```
+
+1. Pass a resolved snapshot and section name to `moon_lander.process.options`.
+   Set `shutdown_timeout` to a positive time limit and `workers` to 1 through
+   64 (default 1). The daemon supplies defaults of 2s and two workers.
+   A binding error identifies the winning source before the host starts.
+2. Call `moon_lander.process.supervise` on the main thread **before the
+   first fork** so Linux workers inherit the signal mask. The calling thread
+   owns the watcher. The host runs on the pool with shareable callbacks.
+   For an embedded host use `tasks.supervise_until` with a fresh
+   `std.tasks.CancelSource` and close the source afterwards.
+3. Call `Event.log` from the observer and `Report.log` after return.
+   The failure records identify the stage, kind and affected service or
+   worker without copying application error text. The report retains the
+   original failures for the caller.
+4. Return `report.code()`. The first observed SIGINT selects 130 and SIGTERM
+   selects 143, even if shutdown started for another reason. Inspect
+   `report.host` for the original cause and status. Opening the watcher can
+   fail before startup. Read and close failures appear in `report.errors`.
+
+Try `DAEMON_HOST__SHUTDOWN_TIMEOUT=15ms ./daemon` and press Ctrl+C after
+readiness. The short budget interrupts the simulated 250ms flush. The
+report contains hook and shutdown failures and still returns 130.
 
 ### Resolve a greeting during host preparation
 
@@ -519,7 +569,7 @@ cd "$consumer"
 cat > package.blood <<'BLOOD'
 Package {
     name: "shipping"
-    version: "0.13.0"
+    version: "0.14.0"
     toolchain: "0.0.30"
     caps: []
 }
