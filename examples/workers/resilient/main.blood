@@ -1,0 +1,45 @@
+namespace workers.resilient
+
+@derive(Copy)
+priv enum Query { Disconnect, Read(u64) }
+
+priv fn lookup(mut connected: bool, move query: Query) -> moon_lander.actors.Next<u64> {
+    match query {
+        .Disconnect => { connected = false; .Continue },
+        .Read(id) => if connected { .Reply(id * 10) } else { .Restart },
+    }
+}
+
+priv fn prices() -> Vec<u64> needs { std.tasks.Tasks } fails {
+    moon_lander.configuration.TimeLimitError, moon_lander.actors.EmptySchedule,
+    moon_lander.actors.StartError, moon_lander.actors.DeliveryError,
+} {
+    let delay = moon_lander.configuration.TimeLimit.parse("2ms")?
+    let limit = moon_lander.configuration.TimeLimit.parse("2s")?
+    let plan = moon_lander.actors.Schedule.exponential(delay, delay, 1)?
+    let options = moon_lander.actors.PoolOptions { capacity: .Some(1), restarts: .Some(plan) }
+    let system = moon_lander.actors.System.new()
+    defer system.close()
+    system.run_with<bool, Query, u64, Vec<u64>>([true], options, lookup, { _ => () }) { pool => try {
+        let actor = pool.next()
+        actor.try_send(.Disconnect)?
+        // Only repeat the read after the worker has confirmed recovery.
+        let first = moon_lander.actors.retry<u64, moon_lander.actors.DeliveryError>(plan, { _ =>
+            try actor.ask_within(.Read(1), limit)
+        }, { error => error is .Restarted }) catch { std.tasks.Cancelled {} => fail .Cancelled }
+        let values = [first?]
+        values.push(actor.ask_within(.Read(2), limit)?)
+        values
+    } }?
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    provide { std.tasks.PoolTasks } {
+        let values = prices() catch { _ => { std.sys.Stdio.eprintln("Lookup failed"); return 1 } }
+        std.sys.Stdio.write_out("Prices after recovery: ${values[0]}, ${values[1]}\n") catch { _ => {
+            std.sys.Stdio.eprintln("Could not write prices")
+            return 1
+        } }
+        0
+    }
+}
