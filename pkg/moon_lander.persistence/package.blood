@@ -1,0 +1,6 @@
+Package {
+    name: "moon_lander.persistence"
+    version: "0.18.0"
+    caps: [.Fs]
+    deps: [Dep { name: "moon_lander" }]
+}

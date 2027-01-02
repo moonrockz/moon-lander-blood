@@ -1,0 +1,29 @@
+namespace moon_lander.tasks
+
+priv fn pause_projection(ms: u64) -> bool needs { std.tasks.Tasks } {
+    std.tasks.sleep(std.time.millis(ms.to_i64())) catch { std.tasks.Cancelled {} => return false }
+    true
+}
+
+/// Run inside a supervised Worker. At the tail or after a competing write,
+/// wait before loading a fresh checkpoint. Cancellation retires the worker.
+pub fn follow<T: std.Json, S: std.Json + std.Clone>(
+    projection: moon_lander.eventing.Projection, initial: S, policy: moon_lander.eventing.Recovery,
+    poll: moon_lander.configuration.TimeLimit,
+    handle: (S, moon_lander.eventing.Record<T>) -> moon_lander.eventing.Decision<S> from { handle },
+    observe: (moon_lander.eventing.Observation) -> () from { observe },
+) needs { std.tasks.Tasks, moon_lander.eventing.JournalStore } fails { moon_lander.eventing.JournalError } {
+    while !std.tasks.scope_cancelled() {
+        let result = try projection.step<T, S>(initial, policy,
+            { state, record => handle(state, record) },
+            { delay => pause_projection(delay) },
+            { => std.tasks.scope_cancelled() },
+            { event => observe(event) })
+        match move result {
+            .Ok(.Idle) | .Err(.Storage(.Conflict)) => if !pause_projection(poll.milliseconds()) { return },
+            .Ok(_) => (),
+            .Err(.Cancelled) => return,
+            .Err(error) => fail error,
+        }
+    }
+}

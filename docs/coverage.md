@@ -1,4 +1,4 @@
-# Moon-Lander 0.17.0 coverage on Blood 0.0.30
+# Moon-Lander 0.18.0 coverage on Blood 0.0.30
 
 ## Verify the binding
 
@@ -47,6 +47,9 @@ Gherkin steps or establish parity with another language.
 | [Gather and schedules](../pkg/moon_lander.actors/scheduling_tests.blood) | `@case.j2.gather` and `@case.j2.schedule` in `messaging.feature` |
 | [Actor resilience](../pkg/moon_lander.actors/resilience_tests.blood) | `@case.resilience.full`, `@case.resilience.deadline`, `@case.resilience.restart`, `@case.resilience.retry` and `@case.resilience.gather` in `resilience.feature` |
 | [Retry delays](../pkg/moon_lander/eventing/backoff_tests.blood) | `@case.j2.retry` in `messaging.feature` |
+| [Journal](../pkg/moon_lander/eventing/journal_tests.blood) | `@case.journal.append`, `independent`, `retry`, `cancel`, `stop`, `dead` and `conflict` in `recovery.feature` |
+| [File store](../pkg/moon_lander.persistence/file_tests.blood) | `@case.persistence.reopen` and `@case.persistence.corrupt` |
+| [Supervised projection](../pkg/moon_lander.tasks/projection_tests.blood) | `@case.background.stop` |
 | [Hosted fulfillment](../pkg/moon_lander/eventing/reactor_tests.blood) | `@case.j2.shipment` in `messaging.feature` |
 | [Diagnostics](../pkg/moon_lander/diagnostics/diagnostics_tests.blood) | `@case.diagnostics.namespace` and `@case.diagnostics.invalid` in `observability.feature` |
 | [Logging](../pkg/moon_lander/logging/logging_tests.blood) | `@case.logging.context` and `@case.logging.template` in `observability.feature` |
@@ -88,13 +91,21 @@ one-slot queue and retries a read only after a confirmed restart. Latches
 keep a handler busy to test both admission and reply deadlines. Other tests
 cancel blocked sends, recovery delays, retry waits and active gathers.
 
-All 96 required cases in the pinned suite pass. The shipment test checks
+All 106 required cases in the pinned suite pass. The shipment test checks
 the checkpoint after the wake and again when the host reports it has stopped.
 Additional [replay tests](../pkg/moon_lander/eventing/replay_tests.blood)
 cover non-contiguous positions, restart after a failed save, malformed
 records, terminal failures and a failed drain during shutdown.
 The [receipts app](../examples/receipts) demonstrates duplicate detection,
 bounded retries and cancellation using in-memory state.
+
+The [recovery app](../examples/recovery) uses a separate application package
+and a real file. Its [process test](../examples/recovery/check.py) kills the
+release executable during payment b. At scheduler widths 1 and 4, it checks
+the intermediate state, delivery IDs and totals across two restarts, then
+verifies a truncated file survives a rejected append. The file provider
+tests use Blood’s memory filesystem. Additional tests race two consumers,
+interrupt a retry and simulate failed state and dead-letter writes.
 
 ### Blood concurrency evidence
 
@@ -196,10 +207,14 @@ remote transport remain outside this model. Ask deadlines are cooperative
 and can leave accepted work in progress. The original `gather` completes
 all indices. `gather_cancellable` joins active branches before returning.
 
-Reactors drain synchronously. There is no background polling or built-in
-durable store. The application supplies stable IDs, ordered reads, storage
-and retry decisions. Delivery and checkpoint saving are separate operations.
-A crash or failed save can repeat a delivery on restart.
+`Reactor.drive` drains synchronously over application-owned storage. Its
+delivery and checkpoint callbacks are separate. `Projection.step` commits
+journal state and progress together. External effects can repeat. The tasks
+driver polls cooperatively and may redeliver on contention. Retry counts
+apply to one delivery and reset on restart. Dead letters require explicit
+inspection. FileStore retains full history and rewrites the complete image,
+so it targets small local streams. This release tests process interruption on
+a local filesystem. Power-loss resilience and distributed writers are unverified.
 
 The impact fixture covers direct dependency labels
 only. RDF and graph traversal belong to the consuming product.
@@ -210,4 +225,4 @@ only. RDF and graph traversal belong to the consuming product.
    to map usage and configuration errors to their own exit codes. Mission Control
    currently keeps a separate typed problem and translates status 2 to 1.
 2. Measure contention and memory use under sustained mailbox pressure.
-3. Exercise recovery against a durable checkpoint store across process restarts.
+3. Evaluate journal compaction, schema migration and a transactional database provider.

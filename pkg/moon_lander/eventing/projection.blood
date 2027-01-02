@@ -1,0 +1,158 @@
+namespace moon_lander.eventing
+
+pub struct Projection { pub stream: str, pub consumer: str }
+
+pub struct Progress<S> {
+    pub position: u64
+    pub lag: u64
+    pub value: S
+    pub dead: Vec<DeadLetter>
+}
+
+@derive(Copy)
+pub struct Retries { pub limit: u32, pub schedule: Backoff }
+
+@derive(Copy, Eq, Show)
+pub enum OnFailure { Stop, DeadLetter }
+
+@derive(Copy)
+pub struct Recovery {
+    pub retries: Option<Retries> = .None
+    pub on_failure: OnFailure = .Stop
+}
+
+/// Reasons are application-defined diagnostic codes. Keep sensitive data out of them.
+pub enum Decision<S> { Apply(S), Retry(str), Reject(str) }
+
+@derive(Copy, Eq, Show)
+pub enum Step { Idle, Applied, Quarantined }
+
+@derive(Copy, Eq, Show)
+pub enum Activity { Tail, Deliver, Delay(u64), Committed, Quarantined, Stopped }
+
+@derive(Eq, Show)
+pub struct Observation {
+    pub stream: str
+    pub consumer: str
+    pub position: u64
+    pub attempt: u64
+    pub lag: u64
+    pub activity: Activity
+}
+
+priv fn saved_index(stream: Stream, name: str) -> Option<u64> {
+    for i in 0..stream.saved.len() {
+        if stream.saved[i].consumer == name { return .Some(i) }
+    }
+    .None
+}
+
+priv fn progress<S: std.Json + std.Clone>(projection: Projection, image: Image, initial: S)
+    -> Progress<S> fails { JournalError } {
+    if projection.stream.trim().is_empty() || projection.consumer.trim().is_empty() { fail .InvalidName }
+    let lag = 0u64
+    if stream_index(image, projection.stream) is .Some(index) {
+        let stream = image.streams[index]
+        lag = stream.events.len()
+        if saved_index(stream, projection.consumer) is .Some(i) {
+            let saved = stream.saved[i]
+            let value = std.json.decode<S>(saved.state) catch { _ => fail .State }
+            return Progress<S> {
+                position: saved.position, lag: lag - saved.position, value, dead: saved.dead.clone()
+            }
+        }
+    }
+    Progress<S> { position: 0, lag, value: initial.clone(), dead: [] }
+}
+
+/// Load state and checkpoint from the same committed image.
+pub fn Projection.snapshot<S: std.Json + std.Clone>(projection: Projection, initial: S)
+    -> Progress<S> needs { JournalStore } fails { JournalError } {
+    progress(projection, open_journal()?.image, initial)?
+}
+
+// A handler may run while producers append. Apply its result to the latest
+// image only if both the input record and this consumer's checkpoint still match.
+priv fn publish<S: std.Json>(source: Stream, consumer: str, position: u64, value: S, dead: Vec<DeadLetter>)
+    -> u64 needs { JournalStore } fails { JournalError } {
+    let journal = open_journal()?
+    let .Some(index) = stream_index(journal.image, source.name) else { fail .Storage(.Conflict) }
+    let latest = journal.image.streams[index]
+    if latest.events.len() < position || latest.events[position - 1] != source.events[position - 1] {
+        fail .Storage(.Conflict)
+    }
+    let lag = latest.events.len() - position
+    let before = saved_index(source, consumer)
+    let saved = Saved { consumer: consumer.clone(), position, state: std.json.encode(value), dead: dead.clone() }
+    if saved_index(latest, consumer) is .Some(i) {
+        let .Some(old) = before else { fail .Storage(.Conflict) }
+        if latest.saved[i] != source.saved[old] { fail .Storage(.Conflict) }
+        journal.image.streams[index].saved[i] = move saved
+    } else {
+        if before is .Some { fail .Storage(.Conflict) }
+        journal.image.streams[index].saved.push(move saved)
+    }
+    commit(journal)?
+    lag
+}
+
+/// Process at most one record. No storage lock spans a user callback, sleep or retry.
+pub fn Projection.step<T: std.Json, S: std.Json + std.Clone>(
+    projection: Projection, initial: S, policy: Recovery,
+    handle: (S, Record<T>) -> Decision<S> from { handle },
+    wait: (u64) -> bool from { wait },
+    cancelled: () -> bool from { cancelled },
+    observe: (Observation) -> () from { observe },
+) -> Step needs { JournalStore } fails { JournalError } {
+    if cancelled() { fail .Cancelled }
+    let journal = open_journal()?
+    let current = progress(projection, journal.image, initial)?
+    let trace = Observation {
+        stream: projection.stream.clone(), consumer: projection.consumer.clone(),
+        position: current.position, attempt: 0, lag: current.lag, activity: .Tail,
+    }
+    if current.lag == 0 { observe(trace); return .Idle }
+    let .Some(index) = stream_index(journal.image, projection.stream) else { fail .Storage(.Corrupt) }
+    let record = record_at<T>(journal.image.streams[index], current.position)?
+    trace.position = record.position
+    loop {
+        if cancelled() { fail .Cancelled }
+        trace.attempt = trace.attempt + 1
+        trace.activity = .Deliver
+        observe(trace)
+        if cancelled() { fail .Cancelled }
+        let reason = match move handle(current.value, record) {
+            .Apply(value) => {
+                trace.lag = publish(journal.image.streams[index], projection.consumer, record.position, value, current.dead)?
+                trace.activity = .Committed
+                observe(trace)
+                return .Applied
+            },
+            .Retry(code) => {
+                if policy.retries is .Some(retries) && trace.attempt <= retries.limit.to_u64() {
+                    if cancelled() { fail .Cancelled }
+                    let ms = retries.schedule.delay_ms(trace.attempt) catch { _ => fail .State }
+                    trace.activity = .Delay(ms)
+                    observe(trace)
+                    if cancelled() || !wait(ms) { fail .Cancelled }
+                    continue
+                }
+                code
+            },
+            .Reject(code) => code,
+        }
+        if cancelled() { fail .Cancelled }
+        if policy.on_failure == .Stop {
+            trace.activity = .Stopped
+            observe(trace)
+            fail .Stopped { position: record.position, attempts: trace.attempt, reason }
+        }
+        current.dead.push(DeadLetter {
+            position: record.position, id: record.id.clone(), attempts: trace.attempt, reason,
+        })
+        trace.lag = publish(journal.image.streams[index], projection.consumer, record.position, current.value, current.dead)?
+        trace.activity = .Quarantined
+        observe(trace)
+        return .Quarantined
+    }
+}
