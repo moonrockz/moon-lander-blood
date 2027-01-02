@@ -1,0 +1,74 @@
+namespace daemon
+
+priv fn emit(event: moon_lander.logging.Event) needs { std.sys.Stdio } {
+    let fields = std.json.object()
+    for item in event.all_properties() { fields.push(item.name, item.value) }
+    let record = fields.finish()
+    std.sys.Stdio.eprintln(record.encode())
+}
+
+priv fn idle() -> Result<moon_lander.tasks.WorkExit, moon_lander.hosting.HostError> needs { std.tasks.Tasks } {
+    loop {
+        std.tasks.sleep(std.time.seconds(60)) catch {
+            std.tasks.Cancelled {} => return .Ok(.Done),
+        }
+    }
+}
+
+priv shareable service Fleet { fn ready() -> bool }
+
+priv layer Consumers(count: u64): moon_lander.tasks.Worker, Fleet needs { std.tasks.Tasks, std.sys.Stdio } {
+    let entered: std.sync.Latch = std.sync.Latch.new(count)
+    fn ready() -> bool { entered.wait_timeout(std.time.seconds(5)) }
+    fn run(index: u64) -> Result<moon_lander.tasks.WorkExit, moon_lander.hosting.HostError> {
+        defer std.sys.Stdio.eprintln("worker $index stopped")
+        entered.count_down()
+        idle()
+    }
+}
+
+priv fn serve(
+    settings: moon_lander.process.Options, fail_command: bool,
+) -> u8 needs { std.tasks.Tasks, std.sys.Signals, std.sys.Stdio, Fleet, moon_lander.tasks.Worker } {
+    let host = moon_lander.hosting.Host.new<()>()
+    host.add("queue", (), [.Stop]) catch {
+        error => { std.sys.Stdio.eprintln("$error"); return 1 },
+    }
+    let logger = moon_lander.logging.Logger { category: "daemon" }
+    let report = moon_lander.process.supervise<(), ()>(host, settings,
+        { => .Ok(()) },
+        { _, event => event.log(logger, emit) },
+        { _, _, _ =>
+            // Simulate flushing an outstanding batch on Stop.
+            std.tasks.sleep(std.time.millis(250)) catch {
+                std.tasks.Cancelled {} => return .Err(.Application("flush interrupted")),
+            }
+            .Ok(())
+        },
+        { _ =>
+            if !Fleet.ready() { return .Err(.Application("workers did not start")) }
+            std.sys.Stdio.eprintln("ready")
+            if fail_command { return .Err(.Application("command failed")) }
+            idle()
+        },
+    ) catch {
+        error => { std.sys.Stdio.eprintln("Signal watcher failed: $error"); return 1 },
+    }
+    report.log(logger, emit)
+    report.code()
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Signals } {
+    let snapshot = moon_lander.configuration.resolve(.{
+        app: "daemon", defaults: "[host]\nworkers=2\nshutdown_timeout='2s'",
+    }, .None, std.sys.Env.vars()) catch {
+        error => { std.sys.Stdio.eprintln(error.message()); return 2 },
+    }
+    let settings = moon_lander.process.options(snapshot, "host") catch {
+        error => { std.sys.Stdio.eprintln(error.message()); return 2 },
+    }
+    let fail_command = std.os.args().contains("--fail-command")
+    provide { std.tasks.PoolTasks, Consumers(settings.workers.to_u64()) } {
+        serve(settings, fail_command)
+    }
+}

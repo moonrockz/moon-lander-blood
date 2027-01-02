@@ -155,6 +155,24 @@ jobs:
             BLOOD_THREADS="$width" "$RUNNER_TEMP/jobs" | grep -Fx "6 units, scheduler width $width"
           done
 
+      - name: Check a standalone process host with real signals
+        shell: bash
+        run: |
+          repo="$(git rev-parse --show-toplevel)"
+          rev="$(git rev-parse HEAD)"
+          consumer="$(mktemp -d)"
+          cp examples/daemon/main.blood "$consumer/"
+          cd "$consumer"
+          printf '%s\n' 'Package { name: "daemon", caps: [.Env, .Scheduler, .Process, .Stdio] }' > package.blood
+          # Allow the process package to resolve its siblings from this local Git checkout.
+          export BLOOD_PKG_ALLOW_LOCAL=1
+          blood pkg add "file://$repo" --rev "$rev" --path pkg/moon_lander
+          blood pkg add "file://$repo" --rev "$rev" --path pkg/moon_lander.tasks --caps Scheduler
+          blood pkg add "file://$repo" --rev "$rev" --path pkg/moon_lander.process --caps Scheduler --caps Process
+          blood --frozen check
+          blood --frozen build daemon.main --release -o "$RUNNER_TEMP/daemon"
+          python3 "$repo/examples/daemon/check.py" "$RUNNER_TEMP/daemon"
+
       - name: Check a standalone actor consumer
         shell: bash
         run: |
